@@ -1448,25 +1448,26 @@ def ga_events_refresh():
         DB.execute("insert into ga_cache(name,data,updated) values(?,?,?) on conflict(name) do update set data=excluded.data, updated=excluded.updated",
                    (name, json.dumps(obj, ensure_ascii=False), time.time()))
     F = GA_EXCL_LUTSK
+    nk = lambda v: v if (v and v != "(not set)") else "(не визначено)"   # merge GA4 (not set)/empty into one bucket
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
     save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
     # 2) Blog CTA per article (registered dim cta_article)
     cta = {}
     for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"], dim_filter=F):
         if not d[1].startswith("blog_cta"): continue
-        cta.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
+        a = cta.setdefault(nk(d[0]), {}); a[d[1]] = a.get(d[1], 0) + m[0]
     save("blog_cta", cta)
     # 3) «Мій розмір» per brand (registered dim mysize_brand)
     ms = {}
     for d, m in ga_report(prop, ["customEvent:mysize_brand", "eventName"], dim_filter=F):
         if not d[1].startswith("mysize"): continue
-        ms.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
+        b = ms.setdefault(nk(d[0]), {}); b[d[1]] = b.get(d[1], 0) + m[0]
     save("mysize", ms)
     # 4) Слінг-фіт: розподіл результату (registered dim cf_fit)
     cf = {}
     for d, m in ga_report(prop, ["customEvent:cf_fit", "eventName"], dim_filter=F):
         if d[1] != "carrierfit_result": continue
-        cf[d[0] or "(не визначено)"] = cf.get(d[0] or "(не визначено)", 0) + m[0]
+        cf[nk(d[0])] = cf.get(nk(d[0]), 0) + m[0]
     save("carrier", cf)
     DB.commit(); print("ga_events_refresh done")
 
@@ -3349,14 +3350,17 @@ def behavior_page():
     upd_s = time.strftime("%d.%m %H:%M", time.localtime(upd)) if upd else "—"
     g = lambda k: int(ev.get(k, 0))
     pct = lambda a, b: f"{a/b*100:.0f}%" if b else "—"
+    rat = lambda a, b: f"{a/b:.1f}×" if b else "—"
     lab = lambda k: "— без мітки (до 29.11)" if (not k or k in ("(not set)", "(не визначено)")) else k
 
     cta_v, cta_c, cta_s, cta_x = g("blog_cta_view"), g("blog_cta_click"), g("blog_cta_swap"), g("blog_cta_close")
-    cta_tot = f"<table><tr><th>Показів</th><th>Кліків</th><th>CTR</th><th>Перегорт.</th><th>Закрили ×</th></tr><tr><td class=n>{cta_v}</td><td class=n>{cta_c}</td><td class=n>{pct(cta_c, cta_v)}</td><td class=n>{cta_s}</td><td class=n>{cta_x}</td></tr></table>"
-    cta_rows = "".join(f"<tr><td>{lab(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{pct(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
+    cta_warn = cta_c > cta_v and cta_v > 0
+    cta_tot = f"<table><tr><th>Показів</th><th>Кліків</th><th>Кліків/показ</th><th>Перегорт.</th><th>Закрили ×</th></tr><tr><td class=n>{cta_v}</td><td class=n>{cta_c}</td><td class=n>{rat(cta_c, cta_v)}</td><td class=n>{cta_s}</td><td class=n>{cta_x}</td></tr></table>"
+    cta_rows = "".join(f"<tr><td>{lab(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{rat(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
                        for a, d in sorted(cta.items(), key=lambda x: -x[1].get("blog_cta_view", 0))
                        if d.get('blog_cta_view', 0) or d.get('blog_cta_click', 0))
-    cta_art = f"<table><tr><th>Стаття</th><th>Показів</th><th>Кліків</th><th>CTR</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
+    cta_art = f"<table><tr><th>Стаття</th><th>Показів</th><th>Кліків</th><th>Кліків/показ</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
+    cta_note = ("<div style='color:#B8325A;font-size:12.5px;margin-top:8px'>⚠️ Кліків значно більше за покази — подія <code>blog_cta_view</code> недораховує (або <code>blog_cta_click</code> спрацьовує на кожне перегортання/зайве). CTR поки некоректний — варто перевірити GTM-тег <code>blog-cta.js</code>. Цифри сирі, як у GA4.</div>" if cta_warn else "")
 
     ms_o, ms_r, ms_h, ms_m = g("mysize_open"), g("mysize_result"), g("mysize_help"), g("mysize_more")
     ms_tot = f"<table><tr><th>Почали ввід</th><th>Результат</th><th>Хелп TG/Viber</th><th>Моделі →</th></tr><tr><td class=n>{ms_o}</td><td class=n>{ms_r}</td><td class=n>{ms_h}</td><td class=n>{ms_m}</td></tr></table>"
@@ -3391,8 +3395,8 @@ def behavior_page():
 {_nav("Поведінка", AK)}
 {empty}
 <div class=grid>
-<section class="p wide"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{note}</section>
-<section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div></section>
+<section class="p wide"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
+<section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
 <section class="p"><h2>📜 Догортування секцій</h2><table><tr><th>section_view (всього)</th><td class=n>{sect}</td></tr></table>{miss}</section>
 <section class="p"><h2>🧭 Навігація й пошук <small>кількість подій</small></h2><table><tr><th>Взаємодія</th><th>За 30 днів</th></tr>{nav_rows}</table>{miss}</section>
