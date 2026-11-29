@@ -1413,7 +1413,10 @@ GA_PROPS = {s: p for s, p in (("Mamulya", os.environ.get("GA_PROPERTY", "")),
 # site property that holds the custom interaction events (G-PQFLCEFWN5); same SA as sessions
 GA_EVENTS_PROP = GA_PROPS.get("Mamulya") or "317228316"
 
-def ga_report(prop, dims, metrics=("eventCount",), start="29daysAgo", end="today", limit=None):
+# виключаємо тестовий трафік власника (Луцьк) з усіх івент-звітів (README property 317228316)
+GA_EXCL_LUTSK = {"notExpression": {"filter": {"fieldName": "city", "stringFilter": {"value": "Lutsk"}}}}
+
+def ga_report(prop, dims, metrics=("eventCount",), start="29daysAgo", end="today", limit=None, dim_filter=None):
     # generic GA4 runReport → list of (dim_values[], metric_values_int[]); [] on any error
     key = os.environ.get("GA_SA_KEY", "")
     if not (key and prop): return []
@@ -1427,6 +1430,7 @@ def ga_report(prop, dims, metrics=("eventCount",), start="29daysAgo", end="today
         body = {"dateRanges": [{"startDate": start, "endDate": end}],
                 "dimensions": [{"name": d} for d in dims],
                 "metrics": [{"name": m} for m in metrics]}
+        if dim_filter: body["dimensionFilter"] = dim_filter
         if limit: body["limit"] = str(limit)
         r = requests.post(f"https://analyticsdata.googleapis.com/v1beta/properties/{prop}:runReport",
                           headers={"Authorization": f"Bearer {creds.token}"}, json=body, timeout=30)
@@ -1443,23 +1447,24 @@ def ga_events_refresh():
     def save(name, obj):
         DB.execute("insert into ga_cache(name,data,updated) values(?,?,?) on conflict(name) do update set data=excluded.data, updated=excluded.updated",
                    (name, json.dumps(obj, ensure_ascii=False), time.time()))
+    F = GA_EXCL_LUTSK
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
-    save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"])})
+    save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
     # 2) Blog CTA per article (registered dim cta_article)
     cta = {}
-    for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"]):
+    for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"], dim_filter=F):
         if not d[1].startswith("blog_cta"): continue
         cta.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
     save("blog_cta", cta)
     # 3) «Мій розмір» per brand (registered dim mysize_brand)
     ms = {}
-    for d, m in ga_report(prop, ["customEvent:mysize_brand", "eventName"]):
+    for d, m in ga_report(prop, ["customEvent:mysize_brand", "eventName"], dim_filter=F):
         if not d[1].startswith("mysize"): continue
         ms.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
     save("mysize", ms)
     # 4) Слінг-фіт: розподіл результату (registered dim cf_fit)
     cf = {}
-    for d, m in ga_report(prop, ["customEvent:cf_fit", "eventName"]):
+    for d, m in ga_report(prop, ["customEvent:cf_fit", "eventName"], dim_filter=F):
         if d[1] != "carrierfit_result": continue
         cf[d[0] or "(не визначено)"] = cf.get(d[0] or "(не визначено)", 0) + m[0]
     save("carrier", cf)
@@ -3344,17 +3349,18 @@ def behavior_page():
     upd_s = time.strftime("%d.%m %H:%M", time.localtime(upd)) if upd else "—"
     g = lambda k: int(ev.get(k, 0))
     pct = lambda a, b: f"{a/b*100:.0f}%" if b else "—"
+    lab = lambda k: "— без мітки (до 29.11)" if (not k or k in ("(not set)", "(не визначено)")) else k
 
     cta_v, cta_c, cta_s, cta_x = g("blog_cta_view"), g("blog_cta_click"), g("blog_cta_swap"), g("blog_cta_close")
     cta_tot = f"<table><tr><th>Показів</th><th>Кліків</th><th>CTR</th><th>Перегорт.</th><th>Закрили ×</th></tr><tr><td class=n>{cta_v}</td><td class=n>{cta_c}</td><td class=n>{pct(cta_c, cta_v)}</td><td class=n>{cta_s}</td><td class=n>{cta_x}</td></tr></table>"
-    cta_rows = "".join(f"<tr><td>{a}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{pct(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
+    cta_rows = "".join(f"<tr><td>{lab(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{pct(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
                        for a, d in sorted(cta.items(), key=lambda x: -x[1].get("blog_cta_view", 0))
                        if d.get('blog_cta_view', 0) or d.get('blog_cta_click', 0))
     cta_art = f"<table><tr><th>Стаття</th><th>Показів</th><th>Кліків</th><th>CTR</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
 
     ms_o, ms_r, ms_h, ms_m = g("mysize_open"), g("mysize_result"), g("mysize_help"), g("mysize_more")
     ms_tot = f"<table><tr><th>Почали ввід</th><th>Результат</th><th>Хелп TG/Viber</th><th>Моделі →</th></tr><tr><td class=n>{ms_o}</td><td class=n>{ms_r}</td><td class=n>{ms_h}</td><td class=n>{ms_m}</td></tr></table>"
-    ms_rows = "".join(f"<tr><td>{b}</td><td class=n>{d.get('mysize_result',0)}</td><td class=n>{d.get('mysize_help',0)}</td><td class=n>{d.get('mysize_more',0)}</td></tr>"
+    ms_rows = "".join(f"<tr><td>{lab(b)}</td><td class=n>{d.get('mysize_result',0)}</td><td class=n>{d.get('mysize_help',0)}</td><td class=n>{d.get('mysize_more',0)}</td></tr>"
                       for b, d in sorted(ms.items(), key=lambda x: -x[1].get("mysize_result", 0))
                       if d.get('mysize_result', 0) or d.get('mysize_help', 0) or d.get('mysize_more', 0))
     ms_brand = f"<table><tr><th>Бренд</th><th>Результатів</th><th>Хелп</th><th>Моделі →</th></tr>{ms_rows or '<tr><td colspan=4>ще збирається (за брендом — з 29.11)</td></tr>'}</table>"
