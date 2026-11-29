@@ -32,6 +32,7 @@ create table if not exists clicks(pid int, chat_id int, ts real);
 create table if not exists maillog(k text primary key, kind text, email text, sent real, opened real default 0, entered real default 0, newuser int default 0);
 create table if not exists kpi_cache(store text, ym text, zay int, canc int, decl int, sold int, updated real, ret_num int default 0, ret_den int default 0, seo_sold int default 0, seo_rev int default 0, seo_new int default 0, seo_den int default 0, primary key(store, ym));
 create table if not exists blog_rev(slug text primary key, leads int default 0, sold int default 0, amount real default 0, updated real);
+create table if not exists ga_cache(name text primary key, data text, updated real);
 """)
 try: DB.execute("alter table orders add column amount real default 0")
 except Exception: pass
@@ -1409,6 +1410,66 @@ GA_PROPS = {s: p for s, p in (("Mamulya", os.environ.get("GA_PROPERTY", "")),
                               ("AntiAge", os.environ.get("GA_PROPERTY_ANTIAGE", "286530447")),
                               ("Modnamama", os.environ.get("GA_PROPERTY_MODNAMAMA", "395530781"))) if p}
 
+# site property that holds the custom interaction events (G-PQFLCEFWN5); same SA as sessions
+GA_EVENTS_PROP = GA_PROPS.get("Mamulya") or "317228316"
+
+def ga_report(prop, dims, metrics=("eventCount",), start="29daysAgo", end="today", limit=None):
+    # generic GA4 runReport → list of (dim_values[], metric_values_int[]); [] on any error
+    key = os.environ.get("GA_SA_KEY", "")
+    if not (key and prop): return []
+    try:
+        from google.oauth2 import service_account
+        from google.auth.transport.requests import Request
+        import requests
+        creds = service_account.Credentials.from_service_account_info(
+            json.loads(key), scopes=["https://www.googleapis.com/auth/analytics.readonly"])
+        creds.refresh(Request())
+        body = {"dateRanges": [{"startDate": start, "endDate": end}],
+                "dimensions": [{"name": d} for d in dims],
+                "metrics": [{"name": m} for m in metrics]}
+        if limit: body["limit"] = str(limit)
+        r = requests.post(f"https://analyticsdata.googleapis.com/v1beta/properties/{prop}:runReport",
+                          headers={"Authorization": f"Bearer {creds.token}"}, json=body, timeout=30)
+        r.raise_for_status()
+        return [([dv["value"] for dv in row["dimensionValues"]], [int(mv["value"]) for mv in row["metricValues"]])
+                for row in r.json().get("rows", [])]
+    except Exception as e:
+        print("ga_report", dims, e); return []
+
+def ga_events_refresh():
+    # pull site interaction events from GA4 into ga_cache (daily); dashboard reads the cache, 0 API calls on render
+    prop = GA_EVENTS_PROP
+    if not (os.environ.get("GA_SA_KEY") and prop): return
+    def save(name, obj):
+        DB.execute("insert into ga_cache(name,data,updated) values(?,?,?) on conflict(name) do update set data=excluded.data, updated=excluded.updated",
+                   (name, json.dumps(obj, ensure_ascii=False), time.time()))
+    # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
+    save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"])})
+    # 2) Blog CTA per article (registered dim cta_article)
+    cta = {}
+    for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"]):
+        if not d[1].startswith("blog_cta"): continue
+        cta.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
+    save("blog_cta", cta)
+    # 3) «Мій розмір» per brand (registered dim mysize_brand)
+    ms = {}
+    for d, m in ga_report(prop, ["customEvent:mysize_brand", "eventName"]):
+        if not d[1].startswith("mysize"): continue
+        ms.setdefault(d[0] or "(не визначено)", {})[d[1]] = m[0]
+    save("mysize", ms)
+    # 4) Слінг-фіт: розподіл результату (registered dim cf_fit)
+    cf = {}
+    for d, m in ga_report(prop, ["customEvent:cf_fit", "eventName"]):
+        if d[1] != "carrierfit_result": continue
+        cf[d[0] or "(не визначено)"] = cf.get(d[0] or "(не визначено)", 0) + m[0]
+    save("carrier", cf)
+    DB.commit(); print("ga_events_refresh done")
+
+def ga_get(name):
+    r = DB.execute("select data, updated from ga_cache where name=?", (name,)).fetchone()
+    try: return (json.loads(r[0]), r[1]) if r else ({}, 0)
+    except Exception: return ({}, 0)
+
 def recent_months(n):
     # ['2026-11','2026-10',...] — n останніх місяців від поточного (localtime)
     y, m = time.localtime().tm_year, time.localtime().tm_mon
@@ -1701,6 +1762,10 @@ def cron():
             last = DB.execute("select max(updated) from kpi_cache").fetchone()[0]
             if not last or now - last > 20 * 3600: kpi_refresh()
         except Exception as e: print("kpi_cron", e)
+        try:  # GA4 івенти сайту — раз на добу
+            lastg = DB.execute("select max(updated) from ga_cache").fetchone()[0]
+            if not lastg or now - lastg > 20 * 3600: ga_events_refresh()
+        except Exception as e: print("ga_events_cron", e)
         time.sleep(3600)
 
 # ---------- order-confirm landing (NOREPLY nudge) ----------
@@ -2485,6 +2550,12 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/seo" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(seo_page(qs.get("store", [None])[0]).encode()); return
+        if u.path == "/behavior" and authed:
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
+            self.wfile.write(behavior_page().encode()); return
+        if u.path == "/gaeventsrefresh" and authed:   # GA4 івенти сайту → ga_cache
+            threading.Thread(target=ga_events_refresh, daemon=True).start()
+            self.send_response(302); self.send_header("Location", f"/behavior?key={os.environ.get('ADMIN_KEY','')}"); self.end_headers(); return
         if u.path == "/kpirefresh" and authed:
             threading.Thread(target=kpi_refresh, daemon=True).start()
             self.send_response(302); self.send_header("Location", f"/kpi?key={os.environ.get('ADMIN_KEY','')}"); self.end_headers(); return
@@ -3266,8 +3337,63 @@ def seo_page(store=None):
 </ul></div></section>
 </div></html>"""
 
+def behavior_page():
+    AK = os.environ.get("ADMIN_KEY", "")
+    ev, upd = ga_get("events")
+    cta, _ = ga_get("blog_cta"); ms, _ = ga_get("mysize"); cf, _ = ga_get("carrier")
+    upd_s = time.strftime("%d.%m %H:%M", time.localtime(upd)) if upd else "—"
+    g = lambda k: int(ev.get(k, 0))
+    pct = lambda a, b: f"{a/b*100:.0f}%" if b else "—"
+
+    cta_v, cta_c, cta_s, cta_x = g("blog_cta_view"), g("blog_cta_click"), g("blog_cta_swap"), g("blog_cta_close")
+    cta_tot = f"<table><tr><th>Показів</th><th>Кліків</th><th>CTR</th><th>Перегорт.</th><th>Закрили ×</th></tr><tr><td class=n>{cta_v}</td><td class=n>{cta_c}</td><td class=n>{pct(cta_c, cta_v)}</td><td class=n>{cta_s}</td><td class=n>{cta_x}</td></tr></table>"
+    cta_rows = "".join(f"<tr><td>{a}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{pct(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
+                       for a, d in sorted(cta.items(), key=lambda x: -x[1].get("blog_cta_view", 0))
+                       if d.get('blog_cta_view', 0) or d.get('blog_cta_click', 0))
+    cta_art = f"<table><tr><th>Стаття</th><th>Показів</th><th>Кліків</th><th>CTR</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
+
+    ms_o, ms_r, ms_h, ms_m = g("mysize_open"), g("mysize_result"), g("mysize_help"), g("mysize_more")
+    ms_tot = f"<table><tr><th>Почали ввід</th><th>Результат</th><th>Хелп TG/Viber</th><th>Моделі →</th></tr><tr><td class=n>{ms_o}</td><td class=n>{ms_r}</td><td class=n>{ms_h}</td><td class=n>{ms_m}</td></tr></table>"
+    ms_rows = "".join(f"<tr><td>{b}</td><td class=n>{d.get('mysize_result',0)}</td><td class=n>{d.get('mysize_help',0)}</td><td class=n>{d.get('mysize_more',0)}</td></tr>"
+                      for b, d in sorted(ms.items(), key=lambda x: -x[1].get("mysize_result", 0))
+                      if d.get('mysize_result', 0) or d.get('mysize_help', 0) or d.get('mysize_more', 0))
+    ms_brand = f"<table><tr><th>Бренд</th><th>Результатів</th><th>Хелп</th><th>Моделі →</th></tr>{ms_rows or '<tr><td colspan=4>ще збирається (за брендом — з 29.11)</td></tr>'}</table>"
+
+    cf_r, cf_c, cf_e = g("carrierfit_result"), g("carrierfit_click"), g("carrierfit_edit")
+    CF_UA = {"yes": "✅ підійде", "no": "❌ не підійде", "unknown": "🤔 уточнити"}
+    cf_dist = "".join(f"<tr><td>{CF_UA.get(k, k)}</td><td class=n>{v}</td><td class=n>{pct(v, cf_r)}</td></tr>" for k, v in sorted(cf.items(), key=lambda x: -x[1]))
+    cf_tbl = (f"<table><tr><th>Результатів</th><th>Кліки товар/хелп</th><th>Зміна мірок</th></tr><tr><td class=n>{cf_r}</td><td class=n>{cf_c}</td><td class=n>{cf_e}</td></tr></table>"
+              + (f"<table style=margin-top:8px><tr><th>Вердикт</th><th>К-сть</th><th>%</th></tr>{cf_dist}</table>" if cf_dist else ""))
+
+    NAV = [("search", "🔎 Пошук (сабмітів)"), ("filter_apply", "Фільтр застосовано"), ("sort_change", "Зміна сортування"),
+           ("menu_click", "Клік по меню"), ("tab_click", "Вкладки PDP"), ("select_size", "Вибір розміру"),
+           ("size_chart_open", "Таблиця розмірів"), ("add_to_wishlist_click", "В обране"), ("add_to_compare", "До порівняння"),
+           ("select_promotion", "Клік по банеру"), ("select_related_item", "Клік «Схожі»"), ("click_phone", "📞 Клік по телефону"),
+           ("discount_widget_click", "Віджет −7%")]
+    nav_rows = "".join(f"<tr><td>{lbl}</td><td class=n>{g(k)}</td></tr>" for k, lbl in NAV)
+    sect = g("section_view")
+
+    note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Дані GA4 за останні 30 днів. Розрізи за статтею/брендом/вердиктом — з 29.11 (GA4 не бекфілить виміри).</div>"
+    miss = "<div style='color:#B8325A;font-size:12.5px;margin-top:6px'>⚠️ Деталізація (яка секція / запит / фільтр / розмір) поки недоступна: у GA4 не зареєстровані виміри <code>section_name, search_term, filter_type, sort_type, tab_name, size, menu_item</code>. Скажи — підготую список до реєстрації (місце є: 36/50).</div>"
+    empty = "" if upd else "<section class='p wide'><h2>⏳ Ще не завантажено</h2><div>Тисни «🔄 Оновити» вище — перший збір з GA4 за 30 днів.</div></section>"
+
+    return f"""<!doctype html><html lang=uk><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Поведінка на сайті</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💗</text></svg>">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&display=swap">
+{CAB_CSS}
+<div class=top><h1>🧭 Поведінка на сайті <small>GA4 · останні 30 днів</small></h1><span class=upd>оновлено {upd_s} <a class=upd style='margin-left:8px' href="/gaeventsrefresh?key={AK}">🔄 Оновити</a></span></div>
+{_nav("Поведінка", AK)}
+{empty}
+<div class=grid>
+<section class="p wide"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{note}</section>
+<section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div></section>
+<section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
+<section class="p"><h2>📜 Догортування секцій</h2><table><tr><th>section_view (всього)</th><td class=n>{sect}</td></tr></table>{miss}</section>
+<section class="p"><h2>🧭 Навігація й пошук <small>кількість подій</small></h2><table><tr><th>Взаємодія</th><th>За 30 днів</th></tr>{nav_rows}</table>{miss}</section>
+</div></html>"""
+
 def _nav(active, AK):
-    tabs = [("Огляд", f"/admin?key={AK}"), ("Розсилки", f"/posts?key={AK}"), ("Опитування", f"/bfpoll?key={AK}"), ("KPI", f"/kpi?key={AK}"), ("SEO", f"/seo?key={AK}")]
+    tabs = [("Огляд", f"/admin?key={AK}"), ("Розсилки", f"/posts?key={AK}"), ("Опитування", f"/bfpoll?key={AK}"), ("KPI", f"/kpi?key={AK}"), ("SEO", f"/seo?key={AK}"), ("Поведінка", f"/behavior?key={AK}")]
     return '<div class=nav>' + "".join(f'<a class="{"on" if active==lbl else ""}" href="{url}">{lbl}</a>' for lbl, url in tabs) + '</div>'
 
 def admin_page():
