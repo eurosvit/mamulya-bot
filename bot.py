@@ -3395,7 +3395,7 @@ def behavior_page():
 {_nav("Поведінка", AK)}
 {empty}
 <div class=grid>
-<section class="p wide"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
+<section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
 <section class="p"><h2>📜 Догортування секцій</h2><table><tr><th>section_view (всього)</th><td class=n>{sect}</td></tr></table>{miss}</section>
