@@ -1452,9 +1452,11 @@ def ga_events_refresh():
     nk = lambda v: v if (v and v != "(not set)") else "(не визначено)"   # merge GA4 (not set)/empty into one bucket
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
     save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
-    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії; весь рік для перемикача місяців
-    save("sess_daily", {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": m[0]
-                        for d, m in ga_report(prop, ["date"], metrics=("sessions",), start="2026-01-01", dim_filter=F)})
+    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії; якнайбільше історії для перемикача місяців
+    pull_sess = lambda start: {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": m[0]
+                               for d, m in ga_report(prop, ["date"], metrics=("sessions",), start=start, dim_filter=F)}
+    sd = pull_sess("330daysAgo") or pull_sess("29daysAgo")   # відносна дата безпечніша за абсолютну; fallback на 30 днів
+    if sd: save("sess_daily", sd)   # не затирати добрий кеш порожнім результатом
     # 2) Blog CTA per article (registered dim cta_article)
     cta = {}
     for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"], dim_filter=F):
@@ -2412,10 +2414,10 @@ class Hook(BaseHTTPRequestHandler):
                 body = info_page("Некоректне посилання.")
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body); return
-        if u.path in ("/spir.jpg", "/home.jpg", "/gift.jpg"):  # банери розсилок (бот віддає сам)
+        if u.path in ("/spir.jpg", "/home.jpg", "/gift.jpg", "/beaba.jpg"):  # банери розсилок (бот віддає сам)
             _D = os.path.dirname(os.path.abspath(__file__))
             fn = {"/spir.jpg": _SPIR_IMG, "/home.jpg": os.path.join(_D, "home-wear.jpg"),
-                  "/gift.jpg": os.path.join(_D, "gift_collage.jpg")}[u.path]
+                  "/gift.jpg": os.path.join(_D, "gift_collage.jpg"), "/beaba.jpg": os.path.join(_D, "beaba.jpg")}[u.path]
             try:
                 with open(fn, "rb") as fh: data = fh.read()
                 self.send_response(200); self.send_header("Content-Type", "image/jpeg")
