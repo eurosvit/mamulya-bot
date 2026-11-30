@@ -1452,9 +1452,9 @@ def ga_events_refresh():
     nk = lambda v: v if (v and v != "(not set)") else "(не визначено)"   # merge GA4 (not set)/empty into one bucket
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
     save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
-    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії
+    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії; весь рік для перемикача місяців
     save("sess_daily", {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": m[0]
-                        for d, m in ga_report(prop, ["date"], metrics=("sessions",), dim_filter=F)})
+                        for d, m in ga_report(prop, ["date"], metrics=("sessions",), start="2026-01-01", dim_filter=F)})
     # 2) Blog CTA per article (registered dim cta_article)
     cta = {}
     for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"], dim_filter=F):
@@ -1554,12 +1554,11 @@ def kpi_refresh():
                        "on conflict(store,ym) do update set sd_n=excluded.sd_n, sd_amt=excluded.sd_amt",
                        (store, ym, n, round(s), time.time()))
         DB.commit()
-        if store == "Mamulya":   # денна воронка сайту: замовлення/продажі по днях (за orderTime), останні 35 днів
-            cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - 35 * DAY))
+        if store == "Mamulya":   # денна воронка сайту: замовлення/продажі по днях (за orderTime), весь 2026-й для перемикача місяців
             CD = defaultdict(lambda: [0, 0, 0.0])   # day -> [orders, sold, amount]
             for ph, ot, st, camp, amt, utm, pd, rr, uc in orders:
                 day = ot[:10]
-                if day < cutoff or st in (15, 8) or (st == 13 and rr == 109): continue
+                if day < "2026-01-01" or st in (15, 8) or (st == 13 and rr == 109): continue
                 CD[day][0] += 1
                 if st == 5: CD[day][1] += 1; CD[day][2] += amt
             DB.execute("delete from conv_daily")
@@ -2574,7 +2573,7 @@ class Hook(BaseHTTPRequestHandler):
             self.wfile.write(seo_page(qs.get("store", [None])[0]).encode()); return
         if u.path == "/behavior" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
-            self.wfile.write(behavior_page().encode()); return
+            self.wfile.write(behavior_page(qs.get("m", [""])[0]).encode()); return
         if u.path == "/gaeventsrefresh" and authed:   # GA4 івенти сайту → ga_cache
             threading.Thread(target=ga_events_refresh, daemon=True).start()
             self.send_response(302); self.send_header("Location", f"/behavior?key={os.environ.get('ADMIN_KEY','')}"); self.end_headers(); return
@@ -3360,10 +3359,11 @@ def seo_page(store=None):
 </ul></div></section>
 </div></html>"""
 
-def behavior_page():
+def behavior_page(month=""):
     AK = os.environ.get("ADMIN_KEY", "")
     ev, upd = ga_get("events")
     cta, _ = ga_get("blog_cta"); ms, _ = ga_get("mysize"); cf, _ = ga_get("carrier")
+    sel_m = month   # обраний місяць 'YYYY-MM' для блоку конверсії
     upd_s = time.strftime("%d.%m %H:%M", time.localtime(upd)) if upd else "—"
     g = lambda k: int(ev.get(k, 0))
     pct = lambda a, b: f"{a/b*100:.0f}%" if b else "—"
@@ -3408,8 +3408,13 @@ def behavior_page():
     sess_d, _ = ga_get("sess_daily")
     conv = {r[0]: (r[1], r[2], r[3]) for r in DB.execute("select day,orders,sold,amount from conv_daily").fetchall()}
     WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
+    MON = ["", "січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"]
     money = lambda a: f"{a:,.0f}".replace(",", " ") if a else "—"
-    cdays = sorted(set(sess_d) | set(conv), reverse=True)[:30]
+    cmonths = sorted({d[:7] for d in set(sess_d) | set(conv)}, reverse=True)   # 'YYYY-MM' за спаданням
+    if sel_m not in cmonths: sel_m = cmonths[0] if cmonths else time.strftime("%Y-%m")
+    msw = "".join(f'<a class="{"on" if m == sel_m else ""}" href="/behavior?key={AK}&m={m}">{MON[int(m[5:])]} {m[2:4]}</a>' for m in cmonths)
+    conv_sw = f'<div class=nav style="margin:0 0 10px">{msw}</div>' if cmonths else ""
+    cdays = sorted((d for d in set(sess_d) | set(conv) if d[:7] == sel_m), reverse=True)
     tse = to = ts = 0; ta = 0.0; crows = []
     for day in cdays:
         se = sess_d.get(day, 0); o_, s_, a_ = conv.get(day, (0, 0, 0))
@@ -3420,7 +3425,7 @@ def behavior_page():
         crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{se or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pct(o_, se)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pct(s_, se)}</b></td><td class=n>{money(a_)}</td></tr>")
     conv_tiles = tiles((tse, "сесій"), (to, "замовлень"), (ts, "продано"), (pct(to, tse), "CR заявки"), (pct(ts, tse), "CR продаж"))
     conv_tbl = (f"<table><tr><th>Дата</th><th class=n>Сесії</th><th class=n>Замовл.</th><th class=n>CR заявки</th><th class=n>Продано</th><th class=n>CR продаж</th><th class=n>Виручка, грн</th></tr>{''.join(crows)}</table>"
-                if cdays else "<div style='color:var(--ink3)'>Ще не завантажено — тисни «🔄 Оновити».</div>")
+                if cdays else "<div style='color:var(--ink3)'>Нема даних за місяць.</div>")
     conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Сесії — весь трафік GA4 (Луцьк виключено). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). <b>CR продаж</b> за останні 2–4 дні занижений: частина замовлень ще не підтверджена/не викуплена. Атрибуція спрощена: день сесії = день замовлення.</div>"
 
     note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Дані GA4 за останні 30 днів. Розрізи за статтею/брендом/вердиктом — з 29.11 (GA4 не бекфілить виміри).</div>"
@@ -3435,7 +3440,7 @@ def behavior_page():
 {_nav("Поведінка", AK)}
 {empty}
 <div class=grid>
-<section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_tiles}{conv_tbl}{conv_note}</section>
+<section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_sw}{conv_tiles}{conv_tbl}{conv_note}</section>
 <section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
