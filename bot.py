@@ -1452,9 +1452,9 @@ def ga_events_refresh():
     nk = lambda v: v if (v and v != "(not set)") else "(не визначено)"   # merge GA4 (not set)/empty into one bucket
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
     save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
-    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії; якнайбільше історії для перемикача місяців
-    pull_sess = lambda start: {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": m[0]
-                               for d, m in ga_report(prop, ["date"], metrics=("sessions",), start=start, dim_filter=F)}
+    # 1b) sessions per day: [всі, залучені] (Луцьк виключено). CR рахуємо від залучених (боти/сміття миттєво відскакують → не engaged)
+    pull_sess = lambda start: {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": [m[0], m[1]]
+                               for d, m in ga_report(prop, ["date"], metrics=("sessions", "engagedSessions"), start=start, dim_filter=F)}
     sd = pull_sess("330daysAgo") or pull_sess("29daysAgo")   # відносна дата безпечніша за абсолютну; fallback на 30 днів
     if sd: save("sess_daily", sd)   # не затирати добрий кеш порожнім результатом
     # 2) Blog CTA per article (registered dim cta_article)
@@ -3443,42 +3443,47 @@ def behavior_page(month=""):
     if sel_m not in cmonths: sel_m = cmonths[0] if cmonths else time.strftime("%Y-%m")
     msw = "".join(f'<a class="{"on" if m == sel_m else ""}" href="/behavior?key={AK}&m={m}">{MON[int(m[5:])]} {m[2:4]}</a>' for m in cmonths)
     conv_sw = f'<div class=nav style="margin:0 0 10px">{msw}</div>' if cmonths else ""
+    def _se(day):   # сесії: [всі, залучені]; старий кеш (int) → обидва однакові до першого рефрешу
+        v = sess_d.get(day)
+        if not v: return 0, 0
+        return (v[0], v[1]) if isinstance(v, list) else (v, v)
     cdays = sorted((d for d in set(sess_d) | set(conv) if d[:7] == sel_m), reverse=True)
-    tse = to = ts = 0; ta = 0.0; crows = []
+    tst = tseng = to = ts = 0; ta = 0.0; crows = []
     for day in cdays:
-        se = sess_d.get(day, 0); o_, s_, a_ = conv.get(day, (0, 0, 0))
-        tse += se; to += o_; ts += s_; ta += a_
+        st_, en_ = _se(day); o_, s_, a_ = conv.get(day, (0, 0, 0))
+        tst += st_; tseng += en_; to += o_; ts += s_; ta += a_
         try: wd = WD[_dt.date(*map(int, day.split("-"))).weekday()]
         except Exception: wd = ""
         we = " style='color:var(--ink3)'" if wd in ("Сб", "Нд") else ""
-        crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{se or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pctf(o_, se)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pctf(s_, se)}</b></td><td class=n>{money(a_)}</td></tr>")
-    conv_tiles = tiles((tse, "сесій"), (to, "замовлень"), (ts, "продано"), (pctf(to, tse), "CR заявки"), (pctf(ts, tse), "CR продаж"))
-    conv_tbl = (f"<table><tr><th>Дата</th><th class=n>Сесії</th><th class=n>Замовл.</th><th class=n>CR заявки</th><th class=n>Продано</th><th class=n>CR продаж</th><th class=n>Виручка, грн</th></tr>{''.join(crows)}</table>"
+        crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{st_ or '—'}</td><td class=n>{en_ or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pctf(o_, en_)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pctf(s_, en_)}</b></td><td class=n>{money(a_)}</td></tr>")
+    conv_tiles = tiles((tst, "сесій усього"), (tseng, "залучені"), (to, "замовлень"), (ts, "продано"), (pctf(to, tseng), "CR заявки"), (pctf(ts, tseng), "CR продаж"))
+    conv_tbl = (f"<table><tr><th>Дата</th><th class=n>Сесії</th><th class=n>Залуч.</th><th class=n>Замовл.</th><th class=n>CR заявки</th><th class=n>Продано</th><th class=n>CR продаж</th><th class=n>Виручка, грн</th></tr>{''.join(crows)}</table>"
                 if cdays else "<div style='color:var(--ink3)'>Нема даних за місяць.</div>")
-    conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Сесії — весь трафік GA4 (Луцьк виключено). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). <b>CR продаж</b> за останні 2–4 дні занижений: частина замовлень ще не підтверджена/не викуплена. Атрибуція спрощена: день сесії = день замовлення.</div>"
+    conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'><b>Залучені</b> — сесії, де людина реально взаємодіяла (GA4 engaged: ≥10с / ≥2 стор. / подія); боти й сміття миттєво відскакують і сюди НЕ потрапляють. <b>CR рахуємо від залучених</b> — чесніша воронка. «Сесії» — увесь трафік (для порівняння й ловлі аномалій). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). CR продаж за останні 2–4 дні занижений (замовлення ще дозрівають). Атрибуція: день сесії = день замовлення.</div>"
 
     # річний графік із перемикачем метрик (між рядком місяців і плитками)
     import json as _json
     mo_asc = sorted({d[:7] for d in set(sess_d) | set(conv)})
-    agg = {m: [0, 0, 0, 0.0] for m in mo_asc}
-    for d, se in sess_d.items():
-        if d[:7] in agg: agg[d[:7]][0] += se
+    agg = {m: [0, 0, 0, 0, 0.0] for m in mo_asc}   # [сесії, залучені, замовлення, продано, виручка]
+    for d in sess_d:
+        if d[:7] in agg: st_, en_ = _se(d); agg[d[:7]][0] += st_; agg[d[:7]][1] += en_
     for d, (o_, s_, a_) in conv.items():
-        if d[:7] in agg: agg[d[:7]][1] += o_; agg[d[:7]][2] += s_; agg[d[:7]][3] += a_
+        if d[:7] in agg: agg[d[:7]][2] += o_; agg[d[:7]][3] += s_; agg[d[:7]][4] += a_
     cj = _json.dumps({
         "labels": [MON[int(m[5:])] for m in mo_asc],
         "series": {
-            "Виручка": [round(agg[m][3]) for m in mo_asc],
-            "CR продаж": [round(agg[m][2] / agg[m][0] * 100, 2) if agg[m][0] else 0 for m in mo_asc],
-            "CR заявки": [round(agg[m][1] / agg[m][0] * 100, 2) if agg[m][0] else 0 for m in mo_asc],
-            "Сесії": [agg[m][0] for m in mo_asc],
-            "Замовлення": [agg[m][1] for m in mo_asc],
-            "Продано": [agg[m][2] for m in mo_asc],
+            "Виручка": [round(agg[m][4]) for m in mo_asc],
+            "CR продаж": [round(agg[m][3] / agg[m][1] * 100, 2) if agg[m][1] else 0 for m in mo_asc],
+            "CR заявки": [round(agg[m][2] / agg[m][1] * 100, 2) if agg[m][1] else 0 for m in mo_asc],
+            "Залучені": [agg[m][1] for m in mo_asc],
+            "Сесії усього": [agg[m][0] for m in mo_asc],
+            "Замовлення": [agg[m][2] for m in mo_asc],
+            "Продано": [agg[m][3] for m in mo_asc],
         },
         "pct": ["CR продаж", "CR заявки"],
     }, ensure_ascii=False)
     mbtns = "".join(f'<a href="javascript:void(0)" data-m="{m}"{" class=on" if m == "Виручка" else ""}>{m}</a>'
-                    for m in ["Виручка", "CR продаж", "CR заявки", "Сесії", "Замовлення", "Продано"])
+                    for m in ["Виручка", "CR продаж", "CR заявки", "Залучені", "Сесії усього", "Замовлення", "Продано"])
     conv_chart = ('<div class="nav mch" style="margin:2px 0 6px">' + mbtns + '</div>'
                   '<svg id=csvg viewBox="0 0 1000 300" style="width:100%;height:auto;display:block;margin-bottom:10px"></svg>'
                   '<script>CDATA=' + cj + ';' + CHART_JS + '</script>') if mo_asc else ""
