@@ -3361,6 +3361,32 @@ def seo_page(store=None):
 </ul></div></section>
 </div></html>"""
 
+CHART_JS = r"""(function(){
+ var D=CDATA,cur="Виручка",svg=document.getElementById('csvg');
+ var W=1000,H=300,pl=58,pr=18,pt=22,pb=30;
+ function fmt(v,m){ if(D.pct.indexOf(m)>=0) return (Math.round(v*100)/100).toFixed(2)+'%';
+   return Math.round(v).toLocaleString('uk-UA').replace(/[  ]/g,' '); }
+ function draw(){
+  var data=D.series[cur],labs=D.labels,n=data.length;
+  var max=Math.max.apply(null,data.concat([0]));if(max<=0)max=1;
+  var iw=W-pl-pr,ih=H-pt-pb;
+  var x=function(i){return pl+(n<=1?iw/2:iw*i/(n-1));};
+  var y=function(v){return pt+ih*(1-v/(max*1.12));};
+  var s='';
+  for(var g=0;g<=4;g++){var gv=max*1.12*g/4,gy=pt+ih*(1-g/4);
+   s+='<line x1="'+pl+'" y1="'+gy+'" x2="'+(W-pr)+'" y2="'+gy+'" stroke="var(--line)" stroke-width="1"/>';
+   s+='<text x="'+(pl-8)+'" y="'+(gy+4)+'" text-anchor="end" font-size="12" fill="var(--ink3)">'+fmt(gv,cur)+'</text>';}
+  s+='<polyline points="'+data.map(function(v,i){return x(i)+','+y(v);}).join(' ')+'" fill="none" stroke="var(--acc)" stroke-width="2.5" stroke-linejoin="round"/>';
+  for(var i=0;i<n;i++){s+='<circle cx="'+x(i)+'" cy="'+y(data[i])+'" r="3.6" fill="var(--acc)"/>';
+   s+='<text x="'+x(i)+'" y="'+(y(data[i])-9)+'" text-anchor="middle" font-size="11.5" fill="var(--ink2)">'+fmt(data[i],cur)+'</text>';
+   s+='<text x="'+x(i)+'" y="'+(H-9)+'" text-anchor="middle" font-size="12" fill="var(--ink3)">'+labs[i]+'</text>';}
+  svg.innerHTML=s;
+ }
+ var btns=document.querySelectorAll('.mch a');
+ btns.forEach(function(b){b.onclick=function(){cur=b.getAttribute('data-m');btns.forEach(function(z){z.classList.remove('on');});b.classList.add('on');draw();};});
+ draw();
+})();"""
+
 def behavior_page(month=""):
     AK = os.environ.get("ADMIN_KEY", "")
     ev, upd = ga_get("events")
@@ -3412,7 +3438,7 @@ def behavior_page(month=""):
     WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
     MON = ["", "січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"]
     money = lambda a: f"{a:,.0f}".replace(",", " ") if a else "—"
-    pctf = lambda a, b: f"{a/b*100:.1f}%" if b else "—"   # CR сайту <1% — цілі відсотки злипаються, треба десяткову
+    pctf = lambda a, b: f"{a/b*100:.2f}%" if b else "—"   # CR сайту <1% — треба 2 десяткові, інакше злипаються
     cmonths = sorted({d[:7] for d in set(sess_d) | set(conv)}, reverse=True)   # 'YYYY-MM' за спаданням
     if sel_m not in cmonths: sel_m = cmonths[0] if cmonths else time.strftime("%Y-%m")
     msw = "".join(f'<a class="{"on" if m == sel_m else ""}" href="/behavior?key={AK}&m={m}">{MON[int(m[5:])]} {m[2:4]}</a>' for m in cmonths)
@@ -3431,6 +3457,32 @@ def behavior_page(month=""):
                 if cdays else "<div style='color:var(--ink3)'>Нема даних за місяць.</div>")
     conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Сесії — весь трафік GA4 (Луцьк виключено). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). <b>CR продаж</b> за останні 2–4 дні занижений: частина замовлень ще не підтверджена/не викуплена. Атрибуція спрощена: день сесії = день замовлення.</div>"
 
+    # річний графік із перемикачем метрик (між рядком місяців і плитками)
+    import json as _json
+    mo_asc = sorted({d[:7] for d in set(sess_d) | set(conv)})
+    agg = {m: [0, 0, 0, 0.0] for m in mo_asc}
+    for d, se in sess_d.items():
+        if d[:7] in agg: agg[d[:7]][0] += se
+    for d, (o_, s_, a_) in conv.items():
+        if d[:7] in agg: agg[d[:7]][1] += o_; agg[d[:7]][2] += s_; agg[d[:7]][3] += a_
+    cj = _json.dumps({
+        "labels": [MON[int(m[5:])] for m in mo_asc],
+        "series": {
+            "Виручка": [round(agg[m][3]) for m in mo_asc],
+            "CR продаж": [round(agg[m][2] / agg[m][0] * 100, 2) if agg[m][0] else 0 for m in mo_asc],
+            "CR заявки": [round(agg[m][1] / agg[m][0] * 100, 2) if agg[m][0] else 0 for m in mo_asc],
+            "Сесії": [agg[m][0] for m in mo_asc],
+            "Замовлення": [agg[m][1] for m in mo_asc],
+            "Продано": [agg[m][2] for m in mo_asc],
+        },
+        "pct": ["CR продаж", "CR заявки"],
+    }, ensure_ascii=False)
+    mbtns = "".join(f'<a href="javascript:void(0)" data-m="{m}"{" class=on" if m == "Виручка" else ""}>{m}</a>'
+                    for m in ["Виручка", "CR продаж", "CR заявки", "Сесії", "Замовлення", "Продано"])
+    conv_chart = ('<div class="nav mch" style="margin:2px 0 6px">' + mbtns + '</div>'
+                  '<svg id=csvg viewBox="0 0 1000 300" style="width:100%;height:auto;display:block;margin-bottom:10px"></svg>'
+                  '<script>CDATA=' + cj + ';' + CHART_JS + '</script>') if mo_asc else ""
+
     note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Дані GA4 за останні 30 днів. Розрізи за статтею/брендом/вердиктом — з 29.11 (GA4 не бекфілить виміри).</div>"
     miss = "<div style='color:#B8325A;font-size:12.5px;margin-top:6px'>⚠️ Деталізація (яка секція / запит / фільтр / розмір) поки недоступна: у GA4 не зареєстровані виміри <code>section_name, search_term, filter_type, sort_type, tab_name, size, menu_item</code>. Скажи — підготую список до реєстрації (місце є: 36/50).</div>"
     empty = "" if upd else "<section class='p wide'><h2>⏳ Ще не завантажено</h2><div>Тисни «🔄 Оновити» вище — перший збір з GA4 за 30 днів.</div></section>"
@@ -3443,7 +3495,7 @@ def behavior_page(month=""):
 {_nav("Поведінка", AK)}
 {empty}
 <div class=grid>
-<section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_sw}{conv_tiles}{conv_tbl}{conv_note}</section>
+<section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_sw}{conv_chart}{conv_tiles}{conv_tbl}{conv_note}</section>
 <section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
