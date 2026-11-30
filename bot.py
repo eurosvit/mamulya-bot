@@ -33,6 +33,7 @@ create table if not exists maillog(k text primary key, kind text, email text, se
 create table if not exists kpi_cache(store text, ym text, zay int, canc int, decl int, sold int, updated real, ret_num int default 0, ret_den int default 0, seo_sold int default 0, seo_rev int default 0, seo_new int default 0, seo_den int default 0, primary key(store, ym));
 create table if not exists blog_rev(slug text primary key, leads int default 0, sold int default 0, amount real default 0, updated real);
 create table if not exists ga_cache(name text primary key, data text, updated real);
+create table if not exists conv_daily(day text primary key, orders int default 0, sold int default 0, amount real default 0, updated real);
 """)
 try: DB.execute("alter table orders add column amount real default 0")
 except Exception: pass
@@ -1451,6 +1452,9 @@ def ga_events_refresh():
     nk = lambda v: v if (v and v != "(not set)") else "(не визначено)"   # merge GA4 (not set)/empty into one bucket
     # 1) all event counts (last 30d) — one call covers the funnel totals + navigation volumes
     save("events", {d[0]: m[0] for d, m in ga_report(prop, ["eventName"], dim_filter=F)})
+    # 1b) sessions per day (весь трафік, Луцьк виключено) — знаменник денної конверсії
+    save("sess_daily", {f"{d[0][:4]}-{d[0][4:6]}-{d[0][6:]}": m[0]
+                        for d, m in ga_report(prop, ["date"], metrics=("sessions",), dim_filter=F)})
     # 2) Blog CTA per article (registered dim cta_article)
     cta = {}
     for d, m in ga_report(prop, ["customEvent:cta_article", "eventName"], dim_filter=F):
@@ -1550,6 +1554,18 @@ def kpi_refresh():
                        "on conflict(store,ym) do update set sd_n=excluded.sd_n, sd_amt=excluded.sd_amt",
                        (store, ym, n, round(s), time.time()))
         DB.commit()
+        if store == "Mamulya":   # денна воронка сайту: замовлення/продажі по днях (за orderTime), останні 35 днів
+            cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - 35 * DAY))
+            CD = defaultdict(lambda: [0, 0, 0.0])   # day -> [orders, sold, amount]
+            for ph, ot, st, camp, amt, utm, pd, rr, uc in orders:
+                day = ot[:10]
+                if day < cutoff or st in (15, 8) or (st == 13 and rr == 109): continue
+                CD[day][0] += 1
+                if st == 5: CD[day][1] += 1; CD[day][2] += amt
+            DB.execute("delete from conv_daily")
+            for day, (o_, s_, a_) in CD.items():
+                DB.execute("insert into conv_daily(day,orders,sold,amount,updated) values(?,?,?,?,?)", (day, o_, s_, round(a_), time.time()))
+            DB.commit()
         prop = GA_PROPS.get(store, "")  # Mamulya + AntiAge мають GA4-property (той самий SA)
         if prop:
             for ym, s in ga_sessions(prop).items():
@@ -3385,6 +3401,26 @@ def behavior_page():
     nav_rows = "".join(f"<tr><td>{lbl}</td><td class=n>{g(k)}</td></tr>" for k, lbl in NAV)
     sect = g("section_view")
 
+    # денна воронка сайту: сесії (GA4) × замовлення/продажі (SalesDrive, за датою замовлення)
+    import datetime as _dt
+    sess_d, _ = ga_get("sess_daily")
+    conv = {r[0]: (r[1], r[2], r[3]) for r in DB.execute("select day,orders,sold,amount from conv_daily").fetchall()}
+    WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
+    money = lambda a: f"{a:,.0f}".replace(",", " ") if a else "—"
+    cdays = sorted(set(sess_d) | set(conv), reverse=True)[:30]
+    tse = to = ts = 0; ta = 0.0; crows = []
+    for day in cdays:
+        se = sess_d.get(day, 0); o_, s_, a_ = conv.get(day, (0, 0, 0))
+        tse += se; to += o_; ts += s_; ta += a_
+        try: wd = WD[_dt.date(*map(int, day.split("-"))).weekday()]
+        except Exception: wd = ""
+        we = " style='color:var(--ink3)'" if wd in ("Сб", "Нд") else ""
+        crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{se or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pct(o_, se)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pct(s_, se)}</b></td><td class=n>{money(a_)}</td></tr>")
+    conv_tiles = tiles((tse, "сесій"), (to, "замовлень"), (ts, "продано"), (pct(to, tse), "CR заявки"), (pct(ts, tse), "CR продаж"))
+    conv_tbl = (f"<table><tr><th>Дата</th><th class=n>Сесії</th><th class=n>Замовл.</th><th class=n>CR заявки</th><th class=n>Продано</th><th class=n>CR продаж</th><th class=n>Виручка, грн</th></tr>{''.join(crows)}</table>"
+                if cdays else "<div style='color:var(--ink3)'>Ще не завантажено — тисни «🔄 Оновити».</div>")
+    conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Сесії — весь трафік GA4 (Луцьк виключено). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). <b>CR продаж</b> за останні 2–4 дні занижений: частина замовлень ще не підтверджена/не викуплена. Атрибуція спрощена: день сесії = день замовлення.</div>"
+
     note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Дані GA4 за останні 30 днів. Розрізи за статтею/брендом/вердиктом — з 29.11 (GA4 не бекфілить виміри).</div>"
     miss = "<div style='color:#B8325A;font-size:12.5px;margin-top:6px'>⚠️ Деталізація (яка секція / запит / фільтр / розмір) поки недоступна: у GA4 не зареєстровані виміри <code>section_name, search_term, filter_type, sort_type, tab_name, size, menu_item</code>. Скажи — підготую список до реєстрації (місце є: 36/50).</div>"
     empty = "" if upd else "<section class='p wide'><h2>⏳ Ще не завантажено</h2><div>Тисни «🔄 Оновити» вище — перший збір з GA4 за 30 днів.</div></section>"
@@ -3397,6 +3433,7 @@ def behavior_page():
 {_nav("Поведінка", AK)}
 {empty}
 <div class=grid>
+<section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_tiles}{conv_tbl}{conv_note}</section>
 <section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
