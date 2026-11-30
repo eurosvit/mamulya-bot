@@ -3179,6 +3179,7 @@ h1{font-size:19px;font-weight:700;margin:0}.upd{color:var(--ink3);font-size:12px
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;max-width:1100px;margin:0 auto 14px}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
 .tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:10.5px;color:var(--ink3);text-transform:uppercase;letter-spacing:.04em}
+.p .tiles{max-width:none;margin:0 0 10px;grid-template-columns:repeat(auto-fit,minmax(88px,1fr))}.p .tile{background:var(--bg)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;max-width:1100px;margin:0 auto}
 .p{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto}
 .p.wide{grid-column:1/-1}
@@ -3352,28 +3353,29 @@ def behavior_page():
     pct = lambda a, b: f"{a/b*100:.0f}%" if b else "—"
     rat = lambda a, b: f"{a/b:.1f}×" if b else "—"
     lab = lambda k: "— без мітки (до 29.11)" if (not k or k in ("(not set)", "(не визначено)")) else k
+    tiles = lambda *pv: "<div class=tiles>" + "".join(f"<div class=tile><b>{v}</b><span>{l}</span></div>" for v, l in pv) + "</div>"
 
     cta_v, cta_c, cta_s, cta_x = g("blog_cta_view"), g("blog_cta_click"), g("blog_cta_swap"), g("blog_cta_close")
     cta_warn = cta_c > cta_v and cta_v > 0
-    cta_tot = f"<table><tr><th>Показів</th><th>Кліків</th><th>Кліків/показ</th><th>Перегорт.</th><th>Закрили ×</th></tr><tr><td class=n>{cta_v}</td><td class=n>{cta_c}</td><td class=n>{rat(cta_c, cta_v)}</td><td class=n>{cta_s}</td><td class=n>{cta_x}</td></tr></table>"
+    cta_tot = tiles((cta_v, "показів"), (cta_c, "кліків"), (rat(cta_c, cta_v), "кліків/показ"), (cta_s, "перегорт."), (cta_x, "закрили ×"))
     cta_rows = "".join(f"<tr><td>{lab(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{rat(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
                        for a, d in sorted(cta.items(), key=lambda x: -x[1].get("blog_cta_view", 0))
                        if d.get('blog_cta_view', 0) or d.get('blog_cta_click', 0))
-    cta_art = f"<table><tr><th>Стаття</th><th>Показів</th><th>Кліків</th><th>Кліків/показ</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
+    cta_art = f"<table><tr><th>Стаття</th><th class=n>Показів</th><th class=n>Кліків</th><th class=n>Кліків/показ</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
     cta_note = ("<div style='color:#B8325A;font-size:12.5px;margin-top:8px'>⚠️ Кліків значно більше за покази — подія <code>blog_cta_view</code> недораховує (або <code>blog_cta_click</code> спрацьовує на кожне перегортання/зайве). CTR поки некоректний — варто перевірити GTM-тег <code>blog-cta.js</code>. Цифри сирі, як у GA4.</div>" if cta_warn else "")
 
     ms_o, ms_r, ms_h, ms_m = g("mysize_open"), g("mysize_result"), g("mysize_help"), g("mysize_more")
-    ms_tot = f"<table><tr><th>Почали ввід</th><th>Результат</th><th>Хелп TG/Viber</th><th>Моделі →</th></tr><tr><td class=n>{ms_o}</td><td class=n>{ms_r}</td><td class=n>{ms_h}</td><td class=n>{ms_m}</td></tr></table>"
+    ms_tot = tiles((ms_o, "почали ввід"), (ms_r, "результат"), (ms_h, "хелп TG/Viber"), (ms_m, "моделі →"))
     ms_rows = "".join(f"<tr><td>{lab(b)}</td><td class=n>{d.get('mysize_result',0)}</td><td class=n>{d.get('mysize_help',0)}</td><td class=n>{d.get('mysize_more',0)}</td></tr>"
                       for b, d in sorted(ms.items(), key=lambda x: -x[1].get("mysize_result", 0))
                       if d.get('mysize_result', 0) or d.get('mysize_help', 0) or d.get('mysize_more', 0))
-    ms_brand = f"<table><tr><th>Бренд</th><th>Результатів</th><th>Хелп</th><th>Моделі →</th></tr>{ms_rows or '<tr><td colspan=4>ще збирається (за брендом — з 29.11)</td></tr>'}</table>"
+    ms_brand = f"<table><tr><th>Бренд</th><th class=n>Результатів</th><th class=n>Хелп</th><th class=n>Моделі →</th></tr>{ms_rows or '<tr><td colspan=4>ще збирається (за брендом — з 29.11)</td></tr>'}</table>"
 
     cf_r, cf_c, cf_e = g("carrierfit_result"), g("carrierfit_click"), g("carrierfit_edit")
     CF_UA = {"yes": "✅ підійде", "no": "❌ не підійде", "unknown": "🤔 уточнити"}
     cf_dist = "".join(f"<tr><td>{CF_UA.get(k, k)}</td><td class=n>{v}</td><td class=n>{pct(v, cf_r)}</td></tr>" for k, v in sorted(cf.items(), key=lambda x: -x[1]))
-    cf_tbl = (f"<table><tr><th>Результатів</th><th>Кліки товар/хелп</th><th>Зміна мірок</th></tr><tr><td class=n>{cf_r}</td><td class=n>{cf_c}</td><td class=n>{cf_e}</td></tr></table>"
-              + (f"<table style=margin-top:8px><tr><th>Вердикт</th><th>К-сть</th><th>%</th></tr>{cf_dist}</table>" if cf_dist else ""))
+    cf_tbl = (tiles((cf_r, "результатів"), (cf_c, "кліки товар/хелп"), (cf_e, "зміна мірок"))
+              + (f"<table><tr><th>Вердикт</th><th class=n>К-сть</th><th class=n>%</th></tr>{cf_dist}</table>" if cf_dist else ""))
 
     NAV = [("search", "🔎 Пошук (сабмітів)"), ("filter_apply", "Фільтр застосовано"), ("sort_change", "Зміна сортування"),
            ("menu_click", "Клік по меню"), ("tab_click", "Вкладки PDP"), ("select_size", "Вибір розміру"),
@@ -3398,8 +3400,8 @@ def behavior_page():
 <section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
-<section class="p"><h2>📜 Догортування секцій</h2><table><tr><th>section_view (всього)</th><td class=n>{sect}</td></tr></table>{miss}</section>
-<section class="p"><h2>🧭 Навігація й пошук <small>кількість подій</small></h2><table><tr><th>Взаємодія</th><th>За 30 днів</th></tr>{nav_rows}</table>{miss}</section>
+<section class="p"><h2>📜 Догортування секцій</h2>{tiles((sect, "section_view, всього"))}{miss}</section>
+<section class="p"><h2>🧭 Навігація й пошук <small>кількість подій</small></h2><table><tr><th>Взаємодія</th><th class=n>За 30 днів</th></tr>{nav_rows}</table>{miss}</section>
 </div></html>"""
 
 def _nav(active, AK):
