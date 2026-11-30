@@ -3374,7 +3374,9 @@ def behavior_page():
     cta_v, cta_c, cta_s, cta_x = g("blog_cta_view"), g("blog_cta_click"), g("blog_cta_swap"), g("blog_cta_close")
     cta_warn = cta_c > cta_v and cta_v > 0
     cta_tot = tiles((cta_v, "показів"), (cta_c, "кліків"), (rat(cta_c, cta_v), "кліків/показ"), (cta_s, "перегорт."), (cta_x, "закрили ×"))
-    cta_rows = "".join(f"<tr><td>{lab(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{rat(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
+    art_cell = lambda a: (lab(a) if lab(a).startswith("—")
+                          else f'<a href="https://mamulya.lviv.ua/blog/{a}" target=_blank rel=noopener style="color:var(--acc)">{a}</a>')
+    cta_rows = "".join(f"<tr><td>{art_cell(a)}</td><td class=n>{d.get('blog_cta_view',0)}</td><td class=n>{d.get('blog_cta_click',0)}</td><td class=n>{rat(d.get('blog_cta_click',0), d.get('blog_cta_view',0))}</td></tr>"
                        for a, d in sorted(cta.items(), key=lambda x: -x[1].get("blog_cta_view", 0))
                        if d.get('blog_cta_view', 0) or d.get('blog_cta_click', 0))
     cta_art = f"<table><tr><th>Стаття</th><th class=n>Показів</th><th class=n>Кліків</th><th class=n>Кліків/показ</th></tr>{cta_rows or '<tr><td colspan=4>ще збирається (за статтею — з 29.11)</td></tr>'}</table>"
@@ -3434,9 +3436,10 @@ def behavior_page():
 {empty}
 <div class=grid>
 <section class="p wide"><h2>📈 Конверсія сайту по днях <small>Mamulya.lviv · замовлення й продаж ÷ сесії</small></h2>{conv_tiles}{conv_tbl}{conv_note}</section>
-<section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}<div style=margin-top:10px>{cta_art}</div>{cta_note}{note}</section>
+<section class="p"><h2>🆕 Новинки · Blog sticky CTA <small>плашка в статтях блогу</small></h2>{cta_tot}{cta_note}{note}</section>
 <section class="p"><h2>📐 Віджет «Мій розмір»</h2>{ms_tot}<div style=margin-top:10px>{ms_brand}</div><div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>«Результат» рахується на кожен перерахунок (зміна варіанта/розміру теж), тому може бути більший за «почали ввід».</div></section>
 <section class="p"><h2>🧸 Слінг-фіт <small>«Чи підійде малюку?»</small></h2>{cf_tbl}</section>
+<section class="p wide"><h2>📖 Blog CTA за статтями <small>розріз з 29.11 · клік — відкрити статтю</small></h2>{cta_art}</section>
 <section class="p"><h2>📜 Догортування секцій</h2>{tiles((sect, "section_view, всього"))}{miss}</section>
 <section class="p"><h2>🧭 Навігація й пошук <small>кількість подій</small></h2><table><tr><th>Взаємодія</th><th class=n>За 30 днів</th></tr>{nav_rows}</table>{miss}</section>
 </div></html>"""
