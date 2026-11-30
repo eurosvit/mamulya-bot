@@ -3412,6 +3412,7 @@ def behavior_page(month=""):
     WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
     MON = ["", "січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"]
     money = lambda a: f"{a:,.0f}".replace(",", " ") if a else "—"
+    pctf = lambda a, b: f"{a/b*100:.1f}%" if b else "—"   # CR сайту <1% — цілі відсотки злипаються, треба десяткову
     cmonths = sorted({d[:7] for d in set(sess_d) | set(conv)}, reverse=True)   # 'YYYY-MM' за спаданням
     if sel_m not in cmonths: sel_m = cmonths[0] if cmonths else time.strftime("%Y-%m")
     msw = "".join(f'<a class="{"on" if m == sel_m else ""}" href="/behavior?key={AK}&m={m}">{MON[int(m[5:])]} {m[2:4]}</a>' for m in cmonths)
@@ -3424,8 +3425,8 @@ def behavior_page(month=""):
         try: wd = WD[_dt.date(*map(int, day.split("-"))).weekday()]
         except Exception: wd = ""
         we = " style='color:var(--ink3)'" if wd in ("Сб", "Нд") else ""
-        crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{se or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pct(o_, se)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pct(s_, se)}</b></td><td class=n>{money(a_)}</td></tr>")
-    conv_tiles = tiles((tse, "сесій"), (to, "замовлень"), (ts, "продано"), (pct(to, tse), "CR заявки"), (pct(ts, tse), "CR продаж"))
+        crows.append(f"<tr{we}><td>{day[8:]}.{day[5:7]} {wd}</td><td class=n>{se or '—'}</td><td class=n>{o_ or '—'}</td><td class=n>{pctf(o_, se)}</td><td class=n>{s_ or '—'}</td><td class=n><b>{pctf(s_, se)}</b></td><td class=n>{money(a_)}</td></tr>")
+    conv_tiles = tiles((tse, "сесій"), (to, "замовлень"), (ts, "продано"), (pctf(to, tse), "CR заявки"), (pctf(ts, tse), "CR продаж"))
     conv_tbl = (f"<table><tr><th>Дата</th><th class=n>Сесії</th><th class=n>Замовл.</th><th class=n>CR заявки</th><th class=n>Продано</th><th class=n>CR продаж</th><th class=n>Виручка, грн</th></tr>{''.join(crows)}</table>"
                 if cdays else "<div style='color:var(--ink3)'>Нема даних за місяць.</div>")
     conv_note = "<div style='color:#6E5F65;font-size:12.5px;margin-top:8px'>Сесії — весь трафік GA4 (Луцьк виключено). Замовлення/продажі — SalesDrive за датою <b>замовлення</b> (sajt 94/97). <b>CR продаж</b> за останні 2–4 дні занижений: частина замовлень ще не підтверджена/не викуплена. Атрибуція спрощена: день сесії = день замовлення.</div>"
