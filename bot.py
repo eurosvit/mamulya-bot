@@ -1287,22 +1287,34 @@ def poll_old():
         except Exception as e:
             print("poll_old", e); time.sleep(10)
 
+from concurrent.futures import ThreadPoolExecutor
+# кожне оновлення — в окремому воркері, щоб повільна операція одного юзера (fetch_order→SalesDrive до 20с,
+# ліміт 65с) НЕ блокувала відповіді всім іншим («бот не відкривається»). DB — check_same_thread=False.
+# ponytail: пул на 8; якщо всі 8 застрягнуть на 65с-очікуваннях SalesDrive, 9-те оновлення зачекає — малоймовірно за нашого трафіку.
+_upool = ThreadPoolExecutor(max_workers=8)
+
+def handle_update(u):
+    try:
+        if "callback_query" in u: on_callback(u["callback_query"])
+        elif "message" in u and "contact" in u["message"]:
+            m = u["message"]; c = m["contact"]
+            if c.get("user_id") != m["chat"]["id"]:
+                send(m["chat"]["id"], T["wrong_contact"])
+            else: on_contact(m["chat"]["id"], c["phone_number"])
+        elif "message" in u and "text" in u["message"]:
+            m = u["message"]; txt = m["text"]
+            if txt.startswith("/start"): on_start(m["chat"]["id"], txt.split(" ", 1)[1] if " " in txt else "")
+            else: on_text(m["chat"]["id"], txt)
+    except Exception as e:
+        print("handle_update", e)
+
 def poll():
     offset = 0
     while True:
         try:
             for u in tg("getUpdates", offset=offset, timeout=50)["result"]:
                 offset = u["update_id"] + 1
-                if "callback_query" in u: on_callback(u["callback_query"])
-                elif "message" in u and "contact" in u["message"]:
-                    m = u["message"]; c = m["contact"]
-                    if c.get("user_id") != m["chat"]["id"]:
-                        send(m["chat"]["id"], T["wrong_contact"])
-                    else: on_contact(m["chat"]["id"], c["phone_number"])
-                elif "message" in u and "text" in u["message"]:
-                    m = u["message"]; txt = m["text"]
-                    if txt.startswith("/start"): on_start(m["chat"]["id"], txt.split(" ", 1)[1] if " " in txt else "")
-                    else: on_text(m["chat"]["id"], txt)
+                _upool.submit(handle_update, u)   # не блокуємо цикл опитування
         except Exception as e:
             print("poll", e); time.sleep(5)
 
