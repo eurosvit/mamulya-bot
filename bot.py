@@ -2437,6 +2437,15 @@ class Hook(BaseHTTPRequestHandler):
             except Exception as e:
                 print("banner", u.path, e); self.send_response(404); self.end_headers()
             return
+        if u.path.startswith("/b/") and u.path.lower().endswith((".jpg", ".jpeg", ".png")):  # загальний хост банерів з banners/
+            fn = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banners", os.path.basename(u.path))
+            try:
+                with open(fn, "rb") as fh: data = fh.read()
+                self.send_response(200); self.send_header("Content-Type", "image/png" if fn.lower().endswith(".png") else "image/jpeg")
+                self.send_header("Cache-Control", "public, max-age=86400"); self.end_headers(); self.wfile.write(data)
+            except Exception as e:
+                print("banner_b", u.path, e); self.send_response(404); self.end_headers()
+            return
         if u.path == "/eb":  # клік по кнопці «в бот» з листа → лог + редірект у Telegram deep-link
             oid = "".join(c for c in qs.get("o", [""])[0] if c.isdigit())[:12]
             try: DB.execute("update maillog set clicked=? where k=? and clicked=0", (time.time(), f"d{oid}")); DB.commit()
