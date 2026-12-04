@@ -22,7 +22,7 @@ services:
       - key: ADMIN_IDS
         value: "97039643"
       - key: PEER_ADMIN
-        value: https://mamulya-bot.onrender.com/admin?key=a2d4bf054245ea8551e5036b
+        value: https://mamulya-bot.memoram.com.ua/admin?key=a2d4bf054245ea8551e5036b
       - key: BOT_TOKEN
         sync: false
       - key: ADMIN_KEY
