@@ -1,31 +1,11 @@
 services:
+  # ponytail: legacy redirect only — bot runs on TheHost (mamulya-bot.memoram.com.ua). Delete after New Year 2027.
   - type: web
     name: mamulya-bot
     runtime: python
-    plan: starter
-    buildCommand: pip install -r requirements.txt
-    startCommand: python3 bot.py
-    disk:
-      name: data
-      mountPath: /data
-      sizeGB: 1
-    envVars:
-      - key: DB
-        value: /data/bot.db
-      - key: BOT_NAME
-        value: mamulyalvivbot
-      - key: DILA_CODE
-        value: "667562"
-      - key: ADMIN_IDS
-        value: "97039643"
-      - key: BOT_TOKEN
-        sync: false
-      - key: SALESDRIVE_KEY
-        sync: false
-      - key: ADMIN_KEY
-        sync: false
-      - key: PEER_ANTIAGE
-        sync: false
+    plan: free
+    buildCommand: "true"
+    startCommand: python3 redirect.py
   - type: web
     name: antiage-bot
     runtime: python
