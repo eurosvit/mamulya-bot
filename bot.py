@@ -2229,6 +2229,16 @@ class Hook(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
         authed = qs.get("key", [""])[0] == os.environ.get("ADMIN_KEY", "")
+        if u.path == "/dbdump":  # consistent SQLite snapshot for server migration; Bearer ADMIN_KEY only (no key in URL/logs)
+            ak = os.environ.get("ADMIN_KEY", "")
+            if not ak or self.headers.get("Authorization", "") != f"Bearer {ak}":
+                self.send_response(403); self.end_headers(); return
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".db") as tf:
+                dst = sqlite3.connect(tf.name); DB.backup(dst); dst.close()
+                data = open(tf.name, "rb").read()
+            self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
         if u.path == "/r":  # публічний: клієнт тисне кнопку розсилки → лог кліку → редирект
             pid = int(qs.get("p", ["0"])[0] or 0); cid = int(qs.get("c", ["0"])[0] or 0)
             dest = qs.get("u", [""])[0]
