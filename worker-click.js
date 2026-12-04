@@ -4,7 +4,7 @@
 // Потім на Render (mamulya-bot) додати env CLICK_BASE = <URL цього воркера>.
 
 const ALLOWED = ["mamulya.lviv.ua", "modnamama.ua", "znanamama.com.ua", "antiagecosmetics.com.ua", "lipoland.fun"];
-const BOT = "https://mamulya-bot.onrender.com"; // куди логити клік
+const BOT = "https://mamulya-bot.memoram.com.ua"; // куди логити клік
 
 export default {
   async fetch(request, ctx_env, ctx) {

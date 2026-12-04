@@ -592,11 +592,11 @@ SHOP_BTN = {"mamulya": ("🛍 На Mamulya.lviv", "https://mamulya.lviv.ua"),
             "antiage": ("🛍 На AntiAge", "https://antiagecosmetics.com.ua")}
 STORE_ARG = {"mamulya": "Mamulya.lviv", "modnamama": "Modnamama", "znana": "Znana Mama"}
 SOLD_F = "status not in (6,7,13,15,8)"
-SPIR_BANNER = os.environ.get("SPIR_BANNER", "https://mamulya-bot.onrender.com/spir.jpg")  # банер офера (бот віддає сам)
+SPIR_BANNER = os.environ.get("SPIR_BANNER", "https://mamulya-bot.memoram.com.ua/spir.jpg")  # банер офера (бот віддає сам)
 REVIEW_LINK = os.environ.get("REVIEW_LINK", "https://g.page/r/CaKOUgSoR6BJEAE/review")  # пряме посилання на Google-відгук
 _SPIR_IMG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spirulina-offer.jpg")
 ALLOWED_HOSTS = ("mamulya.lviv.ua", "modnamama.ua", "znanamama.com.ua", "antiagecosmetics.com.ua", "lipoland.fun")
-BASE_URL = os.environ.get("BASE_URL", "https://mamulya-bot.onrender.com").rstrip("/")
+BASE_URL = os.environ.get("BASE_URL", "https://mamulya-bot.memoram.com.ua").rstrip("/")
 # клієнтський редирект кліків: Cloudflare Worker (завжди онлайн), fallback — /r самого бота
 # дефолт = Cloudflare Worker (завжди онлайн), щоб клієнтські кнопки НЕ залежали від бота навіть якщо env не заданий
 CLICK_BASE = os.environ.get("CLICK_BASE", "").rstrip("/") or "https://mamulya-click.aleyana-vdy-08d.workers.dev"
