@@ -596,6 +596,15 @@ class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
         from urllib.parse import urlparse, parse_qs
         u = urlparse(self.path)
+        if u.path == "/dbdump":  # consistent SQLite snapshot for server migration; Bearer ADMIN_KEY only
+            ak = os.environ.get("ADMIN_KEY", "")
+            if not ak or self.headers.get("Authorization", "") != f"Bearer {ak}":
+                self.send_response(403); self.end_headers(); return
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".db") as tf:
+                dst = sqlite3.connect(tf.name); DB.backup(dst); dst.close()
+                data = open(tf.name, "rb").read()
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
         if u.path == "/stats.json" and parse_qs(u.query).get("key", [""])[0] == os.environ.get("ADMIN_KEY", ""):
             n = lambda q: DB.execute(q).fetchone()[0]
             data = {
