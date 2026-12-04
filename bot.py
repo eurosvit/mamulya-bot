@@ -389,7 +389,7 @@ def give(chat_id, gift):
         send_photo(chat_id, "assets/dila_qr.png", T["gift_dila"].format(code=DILA_CODE))
     elif gift == "znana10":
         body = json.dumps({"prefix": "ZNBOT", "percent": 10, "uses": 1, "days": 30}).encode()
-        req = urllib.request.Request("https://znana-stock.onrender.com/api/promos/issue", body,
+        req = urllib.request.Request("https://znana-stock.memoram.com.ua/api/promos/issue", body,
                                      {"Content-Type": "application/json", "x-secret": os.environ.get("ZNANA_SECRET", "")})
         try:
             r = json.load(urllib.request.urlopen(req, timeout=20))
@@ -458,7 +458,7 @@ def show_menu(chat_id, stage):
     send(chat_id, T["menu_header"].format(left=2 - picked), [[(g["label"], "gift:" + g["id"])] for g in options])
 
 def znana_api(path, body=None):
-    req = urllib.request.Request("https://znana-stock.onrender.com" + path,
+    req = urllib.request.Request("https://znana-stock.memoram.com.ua" + path,
                                  json.dumps(body).encode() if body is not None else None,
                                  {"Content-Type": "application/json", "x-secret": os.environ.get("ZNANA_SECRET", "")})
     return json.load(urllib.request.urlopen(req, timeout=30))
@@ -505,7 +505,7 @@ def znana_welcome(chat_id):
         return send(chat_id, T["zn_welcome_again"].format(code=code, date=time.strftime("%d.%m", time.localtime(exp))),
                     [[("Відкрити магазин зі знижкою", f"https://znanamama.com.ua/?promo={code}")]])
     body = json.dumps({"prefix": "ZNBOT", "percent": 10, "uses": 1, "days": 7, "note": f"tg:{chat_id}"}).encode()
-    req = urllib.request.Request("https://znana-stock.onrender.com/api/promos/issue", body,
+    req = urllib.request.Request("https://znana-stock.memoram.com.ua/api/promos/issue", body,
                                  {"Content-Type": "application/json", "x-secret": os.environ.get("ZNANA_SECRET", "")})
     try:
         r = json.load(urllib.request.urlopen(req, timeout=20))
@@ -899,7 +899,7 @@ def on_text(chat_id, text):
             lines.append(f"{mark} {name}{tail}")
         log = st["log"][-10:]
         lines.append("")
-        for label, url in (("склад", "https://znana-stock.onrender.com/api/health"),
+        for label, url in (("склад", "https://znana-stock.memoram.com.ua/api/health"),
                            ("сайт", "https://znanamama.com.ua/api/health")):
             try:
                 h = json.loads(urllib.request.urlopen(urllib.request.Request(
@@ -3742,14 +3742,14 @@ WATCH = [
     ("Відділення НП",      "https://znanamama.com.ua/api/np/warehouses?cityRef=8d5a980d-391c-11dd-90d9-001a92567626", lambda t: '"ref"' in t),
     # дзеркало довідника НП — головна дорога чекауту; якщо лежить воно,
     # клієнтка ще поїде через сайт, але знати про це треба одразу
-    ("Дзеркало міст НП",   "https://znana-stock.onrender.com/api/np/cities?q=%D0%9A%D0%B8%D1%97%D0%B2", lambda t: '"ref"' in t),
-    ("Дзеркало відділень", "https://znana-stock.onrender.com/api/np/warehouses?cityRef=e718a680-4b33-11e4-ab6d-005056801329", lambda t: '"ref"' in t),
-    ("Свіжість довідника", "https://znana-stock.onrender.com/api/np/status",                  lambda t: np_fresh(t)),
-    ("Склад (фід)",        "https://znana-stock.onrender.com/export/rozetka.xml",            lambda t: "<offer" in t),
-    ("Підрахунок кошика",  "https://znana-stock.onrender.com/api/health",                    lambda t: '"ok":true' in t.replace(" ", "")),
+    ("Дзеркало міст НП",   "https://znana-stock.memoram.com.ua/api/np/cities?q=%D0%9A%D0%B8%D1%97%D0%B2", lambda t: '"ref"' in t),
+    ("Дзеркало відділень", "https://znana-stock.memoram.com.ua/api/np/warehouses?cityRef=e718a680-4b33-11e4-ab6d-005056801329", lambda t: '"ref"' in t),
+    ("Свіжість довідника", "https://znana-stock.memoram.com.ua/api/np/status",                  lambda t: np_fresh(t)),
+    ("Склад (фід)",        "https://znana-stock.memoram.com.ua/export/rozetka.xml",            lambda t: "<offer" in t),
+    ("Підрахунок кошика",  "https://znana-stock.memoram.com.ua/api/health",                    lambda t: '"ok":true' in t.replace(" ", "")),
     # Render вбиває інстанс за перевищення памʼяті, і чекаут на секунди зникає.
     # Хочемо знати ДО того: 400 МБ — це вже близько до межі найменшого плану.
-    ("Памʼять складу",     "https://znana-stock.onrender.com/api/health",                    lambda t: mem_ok(t)),
+    ("Памʼять складу",     "https://znana-stock.memoram.com.ua/api/health",                    lambda t: mem_ok(t)),
     # сторінка може відкритись, а скрипти не завантажитись — тоді нічого не
     # натискається, хоча «сайт працює». Тягнемо перший чанк із самої сторінки.
     ("Скрипти сайту",      "https://znanamama.com.ua/checkout",                             lambda t: chunk_ok(t)),
