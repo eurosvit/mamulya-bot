@@ -48,7 +48,7 @@ def sd_order(order_id):
         data = json.load(urllib.request.urlopen(req, timeout=20)).get("data", [])
         for o in data:
             if str(o.get("id")) == str(order_id): return o
-        return data[0] if data else None
+        return None  # never fall back to data[0]: that is someone else's order
     except Exception as e: print("sd_order", e); return None
 
 def sd_total(phone):
