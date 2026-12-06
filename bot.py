@@ -315,8 +315,11 @@ def fetch_order(order_id):
             req = urllib.request.Request(f"https://aleyana.salesdrive.me/api/order/list/?filter[id][from]={order_id}&filter[id][to]={order_id}",
                                          headers={"Form-Api-Key": os.environ["SALESDRIVE_KEY"]})
             resp = json.load(urllib.request.urlopen(req, timeout=20))
-            ph, it = save_order(resp["data"][0], product_names(resp))
-            return ph, it, STORES.get(resp["data"][0].get("sajt"), "")
+            # лише точний збіг id — ніколи не data[0]: це може бути чуже замовлення
+            o = next((r for r in (resp.get("data") or []) if str(r.get("id")) == str(order_id)), None)
+            if o:
+                ph, it = save_order(o, product_names(resp))
+                return ph, it, STORES.get(o.get("sajt"), "")
         except Exception as e: print("salesdrive", e)
     return None, [], ""
 
@@ -1901,9 +1904,9 @@ def sd_order(order_id):
     url = "https://aleyana.salesdrive.me/api/order/list/?filter[id][from]=%s&filter[id][to]=%s" % (order_id, order_id)
     resp = json.load(urllib.request.urlopen(
         urllib.request.Request(url, headers={"Form-Api-Key": os.environ.get("SALESDRIVE_KEY", "")}), timeout=20))
-    rows = resp.get("data") or []
-    if not rows: return None
-    o = rows[0]
+    # беремо лише рядок з точним id — ніколи не rows[0]: це може бути чуже замовлення
+    o = next((r for r in (resp.get("data") or []) if str(r.get("id")) == str(order_id)), None)
+    if not o: return None
     names = product_names(resp)
     o["_rows"] = []
     for p in o.get("products", []):
