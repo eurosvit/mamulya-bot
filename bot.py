@@ -43,6 +43,9 @@ try: DB.execute("alter table orders add column coupon text default ''")
 except Exception: pass
 try: DB.execute("alter table customers add column store text default ''")
 except Exception: pass
+try:  # заплановані до переїзду (04.12) розсилки з фото на старому Render-хості → новий хост
+    DB.execute("update scheduled set img=replace(img,'https://mamulya-bot.onrender.com','https://mamulya-bot.memoram.com.ua') where img like 'https://mamulya-bot.onrender.com%'")
+except Exception: pass
 try: DB.execute("alter table sent add column ts real")
 except Exception: pass
 try: DB.execute("alter table customers add column bonus int default 0")
@@ -159,6 +162,8 @@ def send_photo(chat_id, path, caption):
 
 def send_photo_url(chat_id, photo_url, caption, buttons=None):
     # ponytail: фото/гіф/відео за URL — Telegram сам тягне; .gif та .mp4 шлемо як анімацію (автоплей, без звуку), інакше фото
+    # старий хост Render спить і віддає HTML «waking up» замість картинки → Telegram відхиляє фото для всіх; беремо файл з нового хоста
+    photo_url = re.sub(r"^https?://mamulya-bot\.onrender\.com", "https://mamulya-bot.memoram.com.ua", photo_url or "")
     is_anim = photo_url.lower().split("?")[0].endswith((".gif", ".mp4"))
     method = "sendAnimation" if is_anim else "sendPhoto"
     kw = dict(chat_id=chat_id, caption=caption[:1024], parse_mode="HTML")
