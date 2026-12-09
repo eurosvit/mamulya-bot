@@ -20,6 +20,8 @@ create table if not exists orders(order_id text primary key, chat_id int, phone 
 create table if not exists gifts(chat_id int primary key, gift text, ts real);
 create table if not exists msgs(id integer primary key autoincrement, chat_id int, dir text, text text, ts real);
 create table if not exists shelf(id integer primary key autoincrement, chat_id int, order_id text, product text, category text, days int, opened real default 0, remind real default 0, reminded int default 0, ts real);
+create table if not exists noreply(order_id text primary key, ts real);
+create table if not exists recovered(order_id text primary key, ts real, amount real);
 """)
 DAY = 86400
 SITE = "https://antiagecosmetics.com.ua"
@@ -359,6 +361,8 @@ CARE_TIPS = {
 def cron():
     while True:
         now = time.time()
+        try: auto_cancel_noreply()
+        except Exception as e: print("auto_cancel", e)
         for chat_id, ts0 in DB.execute("select chat_id, ts from sent where key='quiz_done'"):
             for days, key, text in DRIPS:
                 if now - ts0 >= days * DAY and not DB.execute("select 1 from sent where chat_id=? and key=?", (chat_id, key)).fetchone():
@@ -566,6 +570,121 @@ def client_page(cid):
     top = f"<div class=top><h1>🌿 Клієнт {ci}</h1><span class=upd>{phone or ''}</span></div>"
     return head + top + back + f"<div class=grid>{grid}</div></html>"
 
+# ---------- NOREPLY nudge: confirm landing + auto-cancel (ported from Mamulya bot.py) ----------
+# SalesDrive шле 3 SMS із лінком /confirm на статус 10; бот віддає сторінку, міняє статус і скасовує на 5-й день.
+ST_NOREPLY, ST_CONFIRMED, ST_CANCELLED = 10, 2, 13
+AA_SAJTS = {22, 46}  # AntiAge sajt-id (з bot.py STORES)
+DECLINE_REASONS = [("Вже придбав(ла) в іншому місці", 104),
+                   ("Передумав(ла) робити замовлення", 108),
+                   ("Товар не підійшов", 107),
+                   ("Інша причина", 0)]
+REASON_OK = {str(i) for _, i in DECLINE_REASONS if i}
+
+def sd_update(order_id, data):
+    body = json.dumps({"id": int(order_id), "data": data}).encode()
+    req = urllib.request.Request("https://aleyana.salesdrive.me/api/order/update/", body,
+        {"Form-Api-Key": SD_KEY, "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=20))
+
+esc = lambda s: str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+fmt_uah = lambda n: f"{float(n or 0):,.0f}".replace(",", " ") + " грн"
+
+_CF_CSS = """<meta name=viewport content="width=device-width,initial-scale=1"><style>
+*{box-sizing:border-box}body{margin:0;background:#F2F5F1;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#22301F}
+.wrap{max-width:420px;margin:0 auto;padding:16px}.card{background:#fff;border-radius:16px;border:1px solid #DFE7DB;overflow:hidden}
+.hd{padding:20px 18px;border-bottom:1px solid #EEF2EC;text-align:center;font-size:18px;font-weight:700;color:#4E7A63}
+.bd{padding:18px}.muted{color:#93A28C;font-size:13px}
+.ord{background:#F6F9F5;border-radius:12px;padding:12px 14px;margin:10px 0 16px}
+.ord .r{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:#4a5a44}.ord .pr{white-space:nowrap;padding-left:10px}
+.ord .tot{display:flex;justify-content:space-between;font-size:15px;font-weight:700;border-top:1px solid #E4EBE0;margin-top:6px;padding-top:8px}
+.q{font-size:17px;font-weight:600;margin:0 0 14px}
+.bp{display:block;width:100%;height:54px;border:0;border-radius:12px;background:#4E7A63;color:#fff;font-size:16px;font-weight:600;text-decoration:none;text-align:center;line-height:54px;margin-bottom:12px;cursor:pointer}
+.bs{display:block;width:100%;height:44px;border:1px solid #DFE7DB;border-radius:10px;background:#fff;color:#5F7057;font-size:14px;text-decoration:none;text-align:center;line-height:44px;margin-bottom:10px}
+.bg{display:block;width:100%;height:44px;line-height:44px;text-align:center;color:#93A28C;font-size:14px;text-decoration:none;border:1px solid #EEF2EC;border-radius:10px;background:#fff;cursor:pointer;list-style:none}
+.bg::-webkit-details-marker{display:none}
+.ok{text-align:center;padding:26px 18px}.ok .ic{width:60px;height:60px;border-radius:50%;background:#E6F3EC;color:#4E7A63;font-size:30px;line-height:60px;margin:0 auto 14px}
+.ok.gray .ic{background:#F0F0F0;color:#999}
+.ft{padding:12px 18px;border-top:1px solid #EEF2EC;font-size:13px;color:#93A28C;text-align:center}.ft a{color:#4E7A63;text-decoration:none}
+</style>"""
+
+def _shell(inner):
+    return ("<!doctype html><html lang=uk><head><meta charset=utf-8><title>AntiAge Cosmetics</title>" + _CF_CSS +
+            "</head><body><div class=wrap><div class=card><div class=hd>🌿 AntiAge Cosmetics</div>" + inner +
+            '<div class=ft>Питання? <a href="' + SITE + '">antiagecosmetics.com.ua</a></div></div></div></body></html>').encode()
+
+def _ord_rows(o):
+    rows = ""
+    for p in (o.get("products") or []):
+        nm = (p.get("text") or "").strip()
+        if not nm or nm.upper() == "КУПОН": continue
+        qty = float(p.get("amount") or 1); unit = float(p.get("price") or p.get("costPerItem") or 0)
+        rows += '<div class=r><span>%s%s</span><span class=pr>%s</span></div>' % (
+            esc(nm), (" ×%g" % qty if qty != 1 else ""), fmt_uah(unit * qty) if unit > 0 else "")
+    return rows or '<div class=r><span>Замовлення</span></div>'
+
+def confirm_page(o):
+    oid = o.get("id")
+    dest = esc(o.get("shipping_address") or o.get("adresaDostavki") or "")
+    deliv = ('<div class=muted style="margin-top:8px">🚚 %s</div>' % dest) if dest else ""
+    reasons = "".join('<a class=bs href="/confirm?order=%s&do=decline&r=%d">%s</a>' % (oid, rid, esc(txt))
+                      for txt, rid in DECLINE_REASONS)
+    inner = (
+        '<div class=bd><div class=muted>Замовлення</div>'
+        '<div style="font-size:20px;font-weight:600;margin:2px 0 4px">№ %s</div>'
+        '<div class=ord>%s<div class=tot><span>Разом</span><span>%s</span></div>%s</div>'
+        '<p class=q>Підтверджуєте замовлення?</p>'
+        '<a class=bp href="/confirm?order=%s&do=confirm">Так, підтверджую</a>'
+        '<details><summary class=bg>Замовлення не актуальне</summary><div style="margin-top:8px">%s</div></details>'
+        '</div>'
+    ) % (oid, _ord_rows(o), fmt_uah(o.get("paymentAmount")), deliv, oid, reasons)
+    return _shell(inner)
+
+def done_page(kind):
+    if kind == "confirmed":
+        inner = ('<div class="ok"><div class=ic>✓</div><p style="font-size:18px;font-weight:600;margin:0 0 6px">Дякуємо, підтверджено</p>'
+                 '<p class=muted style="line-height:1.6">Готуємо ваше замовлення до відправки 💛</p></div>')
+    else:
+        inner = ('<div class="ok gray"><div class=ic>♡</div><p style="font-size:18px;font-weight:600;margin:0 0 6px">Дякуємо за відповідь</p>'
+                 '<p class=muted style="line-height:1.6;margin-bottom:18px">Будемо раді бачити вас згодом 💛</p>'
+                 '<a class=bp href="%s/?utm_source=confirm&utm_medium=winback">Завітати в магазин</a></div>' % SITE)
+    return _shell(inner)
+
+def info_page(text):
+    return _shell('<div class="ok gray"><div class=ic>•</div><p class=muted style="line-height:1.6">%s</p></div>' % esc(text))
+
+def mark_recovered(oid, o):
+    try:
+        if DB.execute("select 1 from noreply where order_id=?", (str(oid),)).fetchone():
+            DB.execute("insert or ignore into recovered values(?,?,?)", (str(oid), time.time(), float(o.get("paymentAmount") or 0))); DB.commit()
+    except Exception as e: print("recovered", e)
+
+def handle_confirm(oid, do, reason):
+    try: o = sd_order(oid)
+    except Exception as e:
+        print("sd_order", e); return info_page("Не вдалось відкрити замовлення. Спробуйте пізніше.")
+    if not o: return info_page("Замовлення не знайдено.")
+    st = int(o.get("statusId") or 0)
+    if st in (ST_CONFIRMED, 3, 4, 5, 11, 16): return done_page("confirmed")  # вже підтверджено/в роботі/викуплено
+    if st in (ST_CANCELLED, 6, 7, 8, 15): return info_page("Це замовлення вже закрите. Якщо це помилка — напишіть нам.")
+    if do == "confirm":
+        sd_update(oid, {"statusId": ST_CONFIRMED}); mark_recovered(oid, o); return done_page("confirmed")
+    if do == "decline":
+        data = {"statusId": ST_CANCELLED}
+        if reason in REASON_OK: data["rejectionReasonId"] = int(reason)
+        sd_update(oid, data); return done_page("declined")
+    return confirm_page(o)
+
+def auto_cancel_noreply():
+    # NOREPLY 5+ днів без реакції (день після фінальної SMS) -> Скасовано, причина «Немає відповіді» (102)
+    now = time.time()
+    for (oid,) in DB.execute("select order_id from noreply where ?-ts >= ?", (now, 5 * DAY)).fetchall():
+        try:
+            o = sd_order(oid)
+            if o and int(o.get("statusId") or 0) == 10:  # перевіряємо живий статус — не чіпаємо підтверджені
+                sd_update(oid, {"statusId": ST_CANCELLED, "rejectionReasonId": 102})
+            DB.execute("delete from noreply where order_id=?", (oid,)); DB.commit()
+        except Exception as e: print("auto_cancel", oid, e)
+
 HTTPServer.allow_reuse_address = True
 class Hook(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -591,6 +710,15 @@ class Hook(BaseHTTPRequestHandler):
                     DB.execute("update orders set replenish=0 where order_id=?", (oid,))
                 DB.commit()
         except Exception as e: print("hook", e)
+        # NOREPLY-трекінг для авто-скасування (усі AntiAge-замовлення, не лише бот-клієнти)
+        try:
+            _oid = str(o.get("id")); _st = int(o.get("statusId") or 0); _sajt = int(o.get("sajt") or 0)
+            if _st == ST_NOREPLY and _sajt in AA_SAJTS:
+                DB.execute("insert or ignore into noreply values(?,?)", (_oid, time.time()))
+            else:
+                DB.execute("delete from noreply where order_id=?", (_oid,))
+            DB.commit()
+        except Exception as e: print("noreply-track", e)
         self.send_response(200); self.end_headers()
 
     def do_GET(self):
@@ -631,6 +759,12 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/client" and parse_qs(u.query).get("key", [""])[0] == os.environ.get("ADMIN_KEY", ""):
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(client_page(parse_qs(u.query).get("id", [""])[0]).encode()); return
+        if u.path == "/confirm":  # публічний: підтвердження замовлення з NOREPLY-SMS
+            qp = parse_qs(u.query)
+            oid = qp.get("order", [""])[0]; do = qp.get("do", [""])[0]; r = qp.get("r", [""])[0]
+            body = handle_confirm(oid, do, r) if oid.isdigit() else info_page("Некоректне посилання.")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body); return
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
 
