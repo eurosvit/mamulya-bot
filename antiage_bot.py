@@ -455,7 +455,9 @@ def admin_page():
     sold_buyers = n("select count(distinct chat_id) from orders where status=5")
     giftn = n("select count(*) from gifts")
     phones = n("select count(distinct phone) from orders where coalesce(phone,'')!=''")
-    cards = [("Клієнтів у боті", nc), ("Пройшли квіз", done), ("Замовлень", ord_all),
+    sms7 = n("select count(distinct chat_id) from orders where ts > strftime('%s','now') - 7*86400")
+    # ponytail: orders rows are created only by /start <order_id> — i.e. the SMS link
+    cards = [("Клієнтів у боті", nc), ("Прийшли з SMS", buyers), ("З SMS за 7 дн", sms7), ("Пройшли квіз", done), ("Замовлень", ord_all),
              ("Викуплено", sold), ("Подарунків", giftn), ("З телефоном", phones)]
     tiles = "".join(f"<div class=tile><b>{v}</b><span>{k}</span></div>" for k, v in cards)
 
