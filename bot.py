@@ -618,6 +618,52 @@ def loyal_total(phone, terms=None):
 def loyal_sums(terms=None):
     return dict(DB.execute(f"select phone, sum(amount) from orders where phone!='' and {loyal_f('', terms)} group by phone"))
 
+# Дозаливка магазину: замовлення, що записались у базу бота без магазину, перечитуємо з SalesDrive по телефону.
+# Повільно (1 запит/хв ≈ 60/год, ліміт SalesDrive 100/год), клієнтам нічого не шле, лише оновлює orders через save_order.
+STOREFIX = {"running": False, "phones": 0, "done": 0, "orders": 0, "fixed": 0, "errors": 0, "started": 0, "finished": 0, "last": ""}
+STOREFIX_PAUSE = 60
+
+def storefix_run():
+    if STOREFIX["running"]: return
+    phones = [r[0] for r in DB.execute("select distinct phone from orders where coalesce(store,'')='' and coalesce(phone,'')!='' and status not in (6,7,13,15,8)")]
+    STOREFIX.update(running=True, phones=len(phones), done=0, orders=0, fixed=0, errors=0, started=time.time(), finished=0, last="")
+    try:
+        for ph in phones:
+            for attempt in range(3):
+                try:
+                    before = DB.execute("select count(*) from orders where phone=? and coalesce(store,'')=''", (ph,)).fetchone()[0]
+                    page = 1
+                    while page <= 3:
+                        r = sd_get(f"?filter[phone]={ph}&limit=100&page={page}")
+                        data = r.get("data") or []; names = product_names(r)
+                        for o in data:
+                            c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) and o.get("contacts") else {}
+                            cph = norm_phone((c0.get("phone") or [""])[0] if c0 else "")
+                            if cph != ph: continue  # фільтр телефону в API частковий — чужі замовлення не чіпаємо
+                            save_order(o, names); STOREFIX["orders"] += 1
+                        if len(data) < 100: break
+                        page += 1; time.sleep(STOREFIX_PAUSE)
+                    after = DB.execute("select count(*) from orders where phone=? and coalesce(store,'')=''", (ph,)).fetchone()[0]
+                    STOREFIX["fixed"] += max(before - after, 0)
+                    break
+                except urllib.error.HTTPError as e:
+                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{ph}: {e}"[:200]
+                    time.sleep(15 * 60)  # ймовірно годинний ліміт SalesDrive — чекаємо й пробуємо ще
+                except Exception as e:
+                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{ph}: {e}"[:200]
+                    break  # не мережева помилка — повтор не допоможе, йдемо далі
+            STOREFIX["done"] += 1
+            time.sleep(STOREFIX_PAUSE)
+    finally:
+        STOREFIX.update(running=False, finished=time.time())
+
+def storefix_line():
+    f = STOREFIX
+    if not f["started"]: return "Дозаливка магазинів ще не запускалась."
+    st = "йде" if f["running"] else "завершена " + time.strftime("%d.%m %H:%M", time.localtime(f["finished"]))
+    return (f"Дозаливка магазинів: {st} · клієнтів {f['done']}/{f['phones']} · замовлень оновлено {f['orders']} · "
+            f"отримали магазин {f['fixed']} · помилок {f['errors']}" + (f" (остання: {f['last']})" if f["last"] else ""))
+
 def loyalcheck_page():
     # read-only звіт: хто змінить рівень, якщо ввімкнути LOYAL_RULE=terms
     AK = os.environ.get("ADMIN_KEY", "")
@@ -645,6 +691,7 @@ def loyalcheck_page():
 <div class=top><h1>💎 Хто змінить рівень за новим правилом</h1><span class=upd style=margin-left:auto><a href="/admin?key={AK}">← до кабінету</a></span></div>
 <div class=grid><section class="p wide">
 <p>Нове правило: лише отримані замовлення (статус 5) з {", ".join(LOYAL_STORES)}. Зараз: <b>{state}</b>. Звіт нічого не змінює.</p>
+<p><b>{storefix_line()}</b></p>
 <p>Знизять рівень: <b>{down}</b> · Підвищать: <b>{up}</b> · Рівень не зміниться (з рівнем): <b>{same}</b><br>
 Отримані замовлення без магазину (випадуть з балансу): <b>{nostore[0]}</b> на {fmt_(nostore[1])} грн</p>
 <table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
@@ -2651,6 +2698,11 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/near" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(near_page().encode()); return
+        if u.path == "/storefix" and authed:  # запустити дозаливку магазину (фоново, ~1 запит/хв); повторний виклик — лише статус
+            if qs.get("go", [""])[0] == "1" and not STOREFIX["running"]:
+                threading.Thread(target=storefix_run, daemon=True).start(); time.sleep(0.5)
+            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers()
+            self.wfile.write(storefix_line().encode()); return
         if u.path == "/loyalcheck" and authed:  # read-only: хто змінить рівень за правилом LOYAL_RULE=terms
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(loyalcheck_page().encode()); return
