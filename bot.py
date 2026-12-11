@@ -564,7 +564,7 @@ def on_start(chat_id, arg):
         # повторне замовлення: +1 вибір, купонні подарунки знову доступні (буде новий код)
         DB.execute("update customers set order_id=?, phone=?, stage=?, created=?, store=? where chat_id=?",
                    (arg, phone, stage, time.time(), store, chat_id)); DB.commit()
-        total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (phone,)).fetchone()[0]
+        total = loyal_total(phone)
         cur, nxt = level_of(total)
         lvl = f"рівень {cur[2]}, ваша постійна знижка {cur[1]}%" if cur else (f"до знижки {nxt[1]}% лишилось {nxt[0]-total:,.0f} грн".replace(",", " ") if nxt else "")
         send(chat_id, T["welcome_repeat"].format(store=store or "нашому магазині", total=f"{total:,.0f}".replace(",", " "), lvl=lvl))
@@ -600,6 +600,55 @@ SHOP_BTN = {"mamulya": ("🛍 На Mamulya.lviv", "https://mamulya.lviv.ua"),
             "antiage": ("🛍 На AntiAge", "https://antiagecosmetics.com.ua")}
 STORE_ARG = {"mamulya": "Mamulya.lviv", "modnamama": "Modnamama", "znana": "Znana Mama"}
 SOLD_F = "status not in (6,7,13,15,8)"
+# Баланс лояльності. LOYAL_RULE=terms у .env → правило умов програми: лише ОТРИМАНІ (statusId 5) замовлення
+# з 5 магазинів (Rozetka, Hubber та інші маркетплейси не рахуються). Без прапорця — як раніше (усі живі статуси, усі магазини).
+LOYAL_STORES = ("Mamulya.lviv", "Modnamama", "Znana Mama", "Lipoland", "AntiAge")
+LOYAL_TERMS = os.environ.get("LOYAL_RULE", "").strip().lower() == "terms"
+_OLD_LOYAL_F = "{a}status not in (6,7,13,15,8)"
+_NEW_LOYAL_F = "{a}status=5 and {a}store in (" + ",".join("'%s'" % x for x in LOYAL_STORES) + ")"
+
+def loyal_f(a="", terms=None):
+    # SQL-умова «замовлення рахується в баланс»; a — аліас таблиці orders, напр. "o."
+    return (_NEW_LOYAL_F if (LOYAL_TERMS if terms is None else terms) else _OLD_LOYAL_F).format(a=a)
+
+def loyal_total(phone, terms=None):
+    if not phone: return 0
+    return DB.execute(f"select coalesce(sum(amount),0) from orders where phone=? and {loyal_f('', terms)}", (phone,)).fetchone()[0] or 0
+
+def loyal_sums(terms=None):
+    return dict(DB.execute(f"select phone, sum(amount) from orders where phone!='' and {loyal_f('', terms)} group by phone"))
+
+def loyalcheck_page():
+    # read-only звіт: хто змінить рівень, якщо ввімкнути LOYAL_RULE=terms
+    AK = os.environ.get("ADMIN_KEY", "")
+    old, new = loyal_sums(False), loyal_sums(True)
+    nm = dict(DB.execute("select phone, name from names where coalesce(name,'')!=''"))
+    in_bot = {r[0] for r in DB.execute("select coalesce(phone,'') from customers where coalesce(phone,'')!=''")}
+    rank = {None: 0, "Базовий": 1, "Смарт": 2, "VIP": 3, "Діамант": 4}
+    lvl = lambda t: (next((nm_ for th, _, nm_ in LVL if t >= th), None))
+    rows, up, down, same = [], 0, 0, 0
+    for ph in set(old) | set(new):
+        o, n_ = old.get(ph, 0) or 0, new.get(ph, 0) or 0
+        lo, ln = lvl(o), lvl(n_)
+        if lo == ln: same += 1 if (lo or ln) else 0; continue
+        if rank[ln] > rank[lo]: up += 1
+        else: down += 1
+        rows.append((rank[ln] - rank[lo], ph, o, n_, lo or "—", ln or "—"))
+    rows.sort(key=lambda r: (r[0], -r[2]))
+    nostore = DB.execute("select count(*), coalesce(sum(amount),0) from orders where status=5 and coalesce(store,'')=''").fetchone()
+    fmt_ = lambda x: f"{x:,.0f}".replace(",", " ")
+    body = "".join(f"<tr><td>{ph}</td><td>{nm.get(ph, '—')}</td><td class=n>{fmt_(o)}</td><td class=n>{fmt_(n_)}</td>"
+                   f"<td>{lo} → <b>{ln}</b></td><td class=n>{'🤖' if ph in in_bot else '—'}</td></tr>" for _, ph, o, n_, lo, ln in rows[:1000])
+    state = "УВІМКНЕНО (LOYAL_RULE=terms)" if LOYAL_TERMS else "вимкнено — бот рахує по-старому"
+    return f"""<!doctype html><html lang=uk><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Перевірка правила лояльності</title>{CAB_CSS}
+<div class=top><h1>💎 Хто змінить рівень за новим правилом</h1><span class=upd style=margin-left:auto><a href="/admin?key={AK}">← до кабінету</a></span></div>
+<div class=grid><section class="p wide">
+<p>Нове правило: лише отримані замовлення (статус 5) з {", ".join(LOYAL_STORES)}. Зараз: <b>{state}</b>. Звіт нічого не змінює.</p>
+<p>Знизять рівень: <b>{down}</b> · Підвищать: <b>{up}</b> · Рівень не зміниться (з рівнем): <b>{same}</b><br>
+Отримані замовлення без магазину (випадуть з балансу): <b>{nostore[0]}</b> на {fmt_(nostore[1])} грн</p>
+<table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
+{'<p>Показано 1000 з ' + str(len(rows)) + '</p>' if len(rows) > 1000 else ''}</section></div></html>"""
 SPIR_BANNER = os.environ.get("SPIR_BANNER", "https://mamulya-bot.memoram.com.ua/spir.jpg")  # банер офера (бот віддає сам)
 REVIEW_LINK = os.environ.get("REVIEW_LINK", "https://g.page/r/CaKOUgSoR6BJEAE/review")  # пряме посилання на Google-відгук
 _SPIR_IMG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spirulina-offer.jpg")
@@ -688,12 +737,12 @@ def resolve_ids(seg):
         lo, hi = {"diamond": (25000, 1e12), "vip": (15000, 25000), "smart": (9000, 15000),
                   "basic": (4500, 9000), "none": (0.01, 4500)}.get(seg[4:], (None, None))
         if lo is None: return []
-        sums = dict(DB.execute("select phone, sum(amount) from orders where phone!='' and status not in (6,7,13,15,8) group by phone"))
+        sums = loyal_sums()
         return [cid for cid, ph in DB.execute("select chat_id, coalesce(phone,'') from customers where coalesce(phone,'')!=''") if lo <= sums.get(ph, 0) < hi]
     if seg == "nobuy":
         sql = f"c.phone='' or not exists(select 1 from orders o where o.phone=c.phone and {SOLD_F})"
     elif seg == "vip":
-        sql = f"(select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and {SOLD_F}) >= 15000"
+        sql = f"(select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and {loyal_f('o.')}) >= 15000"
     elif seg == "buyers":
         sql = f"exists(select 1 from orders o where o.phone=c.phone and {SOLD_F})"
     elif seg == "sleeping":
@@ -703,7 +752,7 @@ def resolve_ids(seg):
         # виключаємо тих, у кого є замовлення «в дорозі» (оформлене, але ще не отримане) — рано нудити
         conds = " or ".join(f"(tot > {th-1000} and tot < {th})" for th in (4500, 9000, 15000, 25000))
         rows = DB.execute(f"""select chat_id from (
-            select chat_id, (select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and {SOLD_F}) tot
+            select chat_id, (select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and {loyal_f('o.')}) tot
             from customers c
             where not exists(select 1 from orders p where p.phone=c.phone and p.status in (1,2,3,4))
         ) where {conds}""").fetchall()
@@ -751,7 +800,7 @@ def personalize(body, cid):
     if not name:
         r = DB.execute("select name from legacy where chat_id=?", (cid,)).fetchone()
         if r and r[0]: name = r[0].split()[0]
-    total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (phone,)).fetchone()[0] if phone else 0
+    total = loyal_total(phone) if phone else 0
     cur, nxt = level_of(total)
     if name:
         for k in ("{імя}", "{ім'я}", "{name}"): body = body.replace(k, name)
@@ -855,8 +904,7 @@ def on_text(chat_id, text):
     if t == "💎 Мій рівень":
         row = DB.execute("select phone from customers where chat_id=?", (chat_id,)).fetchone()
         if not row or not row[0]: return send(chat_id, "Спершу підтвердіть номер телефону: /start")
-        # ponytail: сума всіх замовлень без фільтра статусу — скасовані завищать; уточнимо, коли зберігатимемо статус
-        total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (row[0],)).fetchone()[0]
+        total = loyal_total(row[0])
         cur, nxt = level_of(total)
         msg = f"💎 Ваші покупки в наших магазинах разом: <b>{total:,.0f} грн</b>\n".replace(",", " ")
         msg += f"Рівень: <b>{cur[2]}</b> — постійна знижка {cur[1]}%\n" if cur else "Рівень: на старті програми 🚀\n"
@@ -982,7 +1030,7 @@ def on_text(chat_id, text):
             row = DB.execute("select coalesce(phone,'') from legacy where chat_id=?", (cid,)).fetchone()
             ph = norm_phone(row[0]) if row and row[0] else ""
             if not ph: continue
-            total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (ph,)).fetchone()[0]
+            total = loyal_total(ph)
             cur, nxt = level_of(total)
             if cur: lvl += 1
             elif total == 0: zero += 1
@@ -1048,7 +1096,7 @@ def on_contact(chat_id, phone):
     send(chat_id, T["order_found"].format(order_id=row[0], item=items[0][:60]) if items else T["order_missing"])
     src_row = DB.execute("select coalesce(src,'') from customers where chat_id=?", (chat_id,)).fetchone()
     if src_row and src_row[0] == "migrate":
-        total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (ph,)).fetchone()[0]
+        total = loyal_total(ph)
         cur, nxt = level_of(total)
         t = f"{total:,.0f}".replace(",", " ")
         msg = f"💎 Ваш баланс: <b>{t} грн</b>\n"
@@ -1256,7 +1304,7 @@ def legacy_text(chat_id):  # -> (text, button_label)
     ph, name = (norm_phone(row[0]) if row and row[0] else "", row[1] if row else "")
     hello = (name.split()[0] + ", в") if name else "В"
     if ph:
-        total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (ph,)).fetchone()[0]
+        total = loyal_total(ph)
         cur, nxt = level_of(total)
         t = f"{total:,.0f}".replace(",", " ")
         if cur:
@@ -2196,7 +2244,7 @@ class Hook(BaseHTTPRequestHandler):
                 phd = norm_phone((c0d.get("phone") or [""])[0] if c0d else "")
                 oidd = str(o.get("id"))
                 if "@" in emd and not DB.execute("select 1 from sent where key=?", (f"odeliv:{oidd}",)).fetchone():
-                    total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status=5", (phd,)).fetchone()[0] or 0
+                    total = loyal_total(phd) if LOYAL_TERMS else (DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status=5", (phd,)).fetchone()[0] or 0)
                     cur, nxt = level_of(total)
                     nm = (c0d.get("fName") or "").strip()
                     has_gift = bool(DB.execute("select 1 from gifts g join customers c on c.chat_id=g.chat_id where c.phone=? limit 1", (phd,)).fetchone())
@@ -2603,6 +2651,9 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/near" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(near_page().encode()); return
+        if u.path == "/loyalcheck" and authed:  # read-only: хто змінить рівень за правилом LOYAL_RULE=terms
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
+            self.wfile.write(loyalcheck_page().encode()); return
         if u.path == "/posts" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(posts_page(qs.get("month", [""])[0]).encode()); return
@@ -2739,7 +2790,7 @@ GIFT_UA = {"dila": "Dila −20%", "coupon": "−300 грн Modnamama", "mam150"
 LVL = [(25000, 10, "Діамант"), (15000, 7, "VIP"), (9000, 5, "Смарт"), (4500, 3, "Базовий")]
 
 def base_levels():
-    rows = DB.execute("select phone, sum(amount) s from orders where phone!='' and status not in (6,7,13,15,8) group by phone").fetchall()
+    rows = list(loyal_sums().items())
     out = []
     for ph, total in rows:
         cur = next(((t, p, n) for t, p, n in LVL if total >= t), (0, 0, "—"))
@@ -2767,7 +2818,7 @@ def seglist_page(seg):
             cid = cid_by_phone.get(ph)
             recs.append((cid, nm_ph.get(ph) or (nm_cid.get(cid) if cid else "") or "—", ph, total))
     else:
-        sums = dict(DB.execute("select phone, sum(amount) from orders where phone!='' and status not in (6,7,13,15,8) group by phone"))
+        sums = loyal_sums()
         for cid in resolve_ids(seg):
             ph = (DB.execute("select coalesce(phone,'') from customers where chat_id=?", (cid,)).fetchone() or [""])[0]
             recs.append((cid, nm_ph.get(ph) or nm_cid.get(cid) or "—", ph, sums.get(ph, 0)))
@@ -2830,7 +2881,7 @@ def client_page(cid):
     if not c: return "<p>Клієнта не знайдено</p>"
     phone, stage, dob, created, store, oid = c
     name = (DB.execute("select name from names where phone=?", (phone,)).fetchone() or ["—"])[0]
-    total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (phone,)).fetchone()[0] if phone else 0
+    total = loyal_total(phone) if phone else 0
     gifts = [GIFT_UA.get(g, g) for (g,) in DB.execute("select gift from gifts where chat_id=?", (cid,))]
     coup = DB.execute("select code, datetime(expires,'unixepoch','localtime') from coupons where chat_id=?", (cid,)).fetchall()
     static_map = {"mam150": ("MAM150_CODE", "Mamulya"), "freeship": (None, "FREESHIP · Mamulya"), "antiage": ("ANTIAGE_CODE", "AntiAge")}
@@ -3178,7 +3229,7 @@ def sched_page(sid):
     for cid in ids:
         c = DB.execute("select coalesce(phone,''), coalesce(stage,'') from customers where chat_id=?", (cid,)).fetchone()
         ph, stage = (c or ("", ""))
-        total = DB.execute("select coalesce(sum(amount),0) from orders where phone=? and status not in (6,7,13,15,8)", (ph,)).fetchone()[0] if ph else 0
+        total = loyal_total(ph) if ph else 0
         last = DB.execute("select items, ts from orders where phone=? and status not in (6,7,13,15,8) order by ts desc limit 1", (ph,)).fetchone() if ph else None
         lasttxt = ""
         if last:
@@ -3621,7 +3672,7 @@ def admin_page():
     pr_rows += f"""<tr><td>Нагадувань про код (д2/д5)</td><td class=n>{pr_r1}/{pr_r2}</td><td></td></tr>
 <tr><td><b>Замовлень із кодом LOVE7 (по CRM)</b></td><td class=n><b>{love7}</b></td><td></td></tr>
 <tr class=sub><td>з них простежено до бота</td><td class=n>{pr_bought}</td><td></td></tr>"""
-    cust = q("select c.chat_id, coalesce(nullif(c.phone,''),'—'), coalesce((select name from names nm where nm.phone=c.phone),'—'), c.stage, c.dob, datetime(c.created,'unixepoch','localtime'), (select count(*) from gifts g where g.chat_id=c.chat_id), coalesce(nullif(c.src,''),'—'), coalesce(nullif(c.store,''),'—'), case when coalesce(c.phone,'')='' then 0 else (select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and o.status not in (6,7,13,15,8)) end, (select count(*) from sent s where s.chat_id=c.chat_id and s.key like 'promo_r%') from customers c order by c.created desc limit 1000")
+    cust = q("select c.chat_id, coalesce(nullif(c.phone,''),'—'), coalesce((select name from names nm where nm.phone=c.phone),'—'), c.stage, c.dob, datetime(c.created,'unixepoch','localtime'), (select count(*) from gifts g where g.chat_id=c.chat_id), coalesce(nullif(c.src,''),'—'), coalesce(nullif(c.store,''),'—'), case when coalesce(c.phone,'')='' then 0 else (select coalesce(sum(o.amount),0) from orders o where o.phone=c.phone and " + loyal_f("o.") + ") end, (select count(*) from sent s where s.chat_id=c.chat_id and s.key like 'promo_r%') from customers c order by c.created desc limit 1000")
     CODE_UA = {"LOVE7": "LOVE7 · велком-попап −7%", "FREESHIP": "FREESHIP · безкошт. доставка", "MAMA150": "MAMA150 · −150 грн Mamulya",
                "MMBOT": "−300 грн Modnamama (персон.)", "ZNBOT": "−10% Znana (персон.)", "FRIEND300": "FRIEND300 · реферал −300"}
     coup_use = q(f"""select case when coupon like 'MMBOT%' then 'MMBOT' when coupon like 'ZNBOT%' then 'ZNBOT' else coupon end code,

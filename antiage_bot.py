@@ -23,6 +23,8 @@ create table if not exists shelf(id integer primary key autoincrement, chat_id i
 create table if not exists noreply(order_id text primary key, ts real);
 create table if not exists recovered(order_id text primary key, ts real, amount real);
 """)
+if "phone" not in [r[1] for r in DB.execute("pragma table_info(users)")]:
+    DB.execute("alter table users add column phone text default ''"); DB.commit()
 DAY = 86400
 SITE = "https://antiagecosmetics.com.ua"
 SD_KEY = os.environ.get("SALESDRIVE_KEY", "")
@@ -53,14 +55,74 @@ def sd_order(order_id):
         return None  # never fall back to data[0]: that is someone else's order
     except Exception as e: print("sd_order", e); return None
 
-def sd_total(phone):
-    # сума SOLD по всіх магазинах (спільний рівень)
+# Спільний баланс лояльності (умови програми): лише ОТРИМАНІ замовлення (statusId 5) з 5 магазинів —
+# Mamulya.lviv, Modnamama, Znana Mama, Lipoland, AntiAge. Rozetka, Hubber та інші маркетплейси не рахуються.
+LOYAL_SAJTS = {94, 97, 134, 120, 150, 157, 164, 170, 22, 46}
+SD_TOTAL_TTL = 6 * 3600
+_sd_cache = {}  # phone -> (ts, total)
+
+def sd_total(phone, fresh=False):
     if not SD_KEY or not phone: return 0
+    phone = norm_phone(phone)
+    hit = _sd_cache.get(phone)
+    if hit and not fresh and time.time() - hit[0] < SD_TOTAL_TTL: return hit[1]
+    sj = "".join(f"&filter[sajt][]={s}" for s in sorted(LOYAL_SAJTS))
+    total = 0.0; seen = set()
     try:
-        req = urllib.request.Request(f"https://aleyana.salesdrive.me/api/order/list/?filter[phone]={phone}&limit=100", headers={"Form-Api-Key": SD_KEY})
-        data = json.load(urllib.request.urlopen(req, timeout=20)).get("data", [])
-        return sum(float(o.get("paymentAmount") or 0) for o in data if int(o.get("statusId") or 0) == 5)
-    except Exception as e: print("sd_total", e); return 0
+        for page in range(1, 11):  # ≤1000 замовлень на телефон
+            req = urllib.request.Request(f"https://aleyana.salesdrive.me/api/order/list/?filter[phone]={phone}&filter[statusId][]=5{sj}&limit=100&page={page}", headers={"Form-Api-Key": SD_KEY})
+            data = json.load(urllib.request.urlopen(req, timeout=20)).get("data") or []
+            for o in data:
+                oid = str(o.get("id"))
+                if oid in seen or int(o.get("statusId") or 0) != 5 or int(o.get("sajt") or 0) not in LOYAL_SAJTS: continue
+                c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) and o.get("contacts") else {}
+                cph = (c0.get("phone") or [""])[0] if isinstance(c0.get("phone"), list) else (c0.get("phone") or "")
+                if cph and norm_phone(cph) != phone: continue  # фільтр телефону в API частковий — чужі замовлення не рахуємо
+                seen.add(oid); total += float(o.get("paymentAmount") or 0)
+            if len(data) < 100: break
+            time.sleep(1)
+    except Exception as e:
+        print("sd_total", e)
+        return hit[1] if hit else 0  # помилка API — краще старе значення, ніж «0»
+    _sd_cache[phone] = (time.time(), total)
+    return total
+
+def level_visible(chat_id):
+    # кнопки рівня/номера: поки лише адміни; всім — ANTIAGE_LEVEL=all у .env
+    return chat_id in ADMINS or os.environ.get("ANTIAGE_LEVEL", "").strip().lower() == "all"
+
+def user_phone(chat_id):
+    r = DB.execute("select coalesce(phone,'') from users where chat_id=?", (chat_id,)).fetchone()
+    if r and r[0]: return r[0]
+    r = DB.execute("select phone from orders where chat_id=? and coalesce(phone,'')!='' order by ts desc limit 1", (chat_id,)).fetchone()
+    return r[0] if r else ""
+
+CONTACT_KB = {"keyboard": [[{"text": "📱 Підтвердити номер", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True}
+
+def my_level(chat_id):
+    phone = user_phone(chat_id)
+    if not phone:
+        return tg("sendMessage", chat_id=chat_id, parse_mode="HTML", reply_markup=CONTACT_KB,
+                  text="💎 Щоб показати ваш рівень, підтвердіть номер телефону — кнопка «📱 Підтвердити номер» нижче 👇")
+    total = sd_total(phone)
+    cur = next(((t, p, nm) for t, p, nm in LVL if total >= t), None)
+    nxt = ([l for l in reversed(LVL) if total < l[0]] or [None])[0]
+    f = lambda x: f"{x:,.0f}".replace(",", " ")
+    msg = f"💎 Ваші отримані замовлення в наших магазинах разом: <b>{f(total)} грн</b>\n"
+    msg += f"Рівень: <b>{cur[2]}</b> — постійна знижка <b>{cur[1]}%</b>\n" if cur else "Рівень: на старті програми 🚀\n"
+    if nxt: msg += f"До рівня «{nxt[2]}» ({nxt[1]}%) лишилось <b>{f(nxt[0] - total)} грн</b>\n"
+    msg += "\n<i>Рахуються отримані замовлення з Mamulya.lviv, Modnamama, Znana Mama, Lipoland та AntiAge. Оновлюється раз на кілька годин.</i>"
+    return send(chat_id, msg)
+
+def on_contact(m):
+    chat_id = m["chat"]["id"]; c = m["contact"]
+    if c.get("user_id") != (m.get("from") or {}).get("id"):
+        return send(chat_id, "Будь ласка, надішліть саме свій номер — кнопкою «📱 Підтвердити номер» 🙏")
+    phone = norm_phone(c.get("phone_number", ""))
+    DB.execute("insert or ignore into users(chat_id, src, created) values(?,?,?)", (chat_id, "direct", time.time()))
+    DB.execute("update users set phone=? where chat_id=?", (phone, chat_id)); DB.commit()
+    send(chat_id, "✅ Номер підтверджено, дякуємо!")
+    return my_level(chat_id)
 
 DILA_CODE = os.environ.get("ANTIAGE_DILA_CODE", "667562")
 FREESHIP_CODE = os.environ.get("ANTIAGE_FREESHIP_CODE", "")
@@ -179,8 +241,11 @@ def send(chat_id, text, buttons=None):
         kw["reply_markup"] = {"inline_keyboard": [[
             {"text": t, **({"url": d} if d.startswith("http") else {"callback_data": d})} for t, d in row] for row in buttons]}
     else:
-        kw["reply_markup"] = {"keyboard": [[{"text": "🎁 Мій промокод"}, {"text": "🛍 Каталог"}], [{"text": "🧴 Моя полиця"}, {"text": "🔄 Пройти підбір заново"}], [{"text": "💬 Підтримка"}]],
-                              "resize_keyboard": True, "is_persistent": True}
+        kb = [[{"text": "🎁 Мій промокод"}, {"text": "🛍 Каталог"}], [{"text": "🧴 Моя полиця"}, {"text": "🔄 Пройти підбір заново"}], [{"text": "💬 Підтримка"}]]
+        if level_visible(chat_id):
+            kb[-1].append({"text": "💎 Мій рівень"})
+            if not user_phone(chat_id): kb.append([{"text": "📱 Підтвердити номер", "request_contact": True}])
+        kw["reply_markup"] = {"keyboard": kb, "resize_keyboard": True, "is_persistent": True}
     return tg("sendMessage", **kw)
 
 def ask(chat_id, q, options, prefix):
@@ -305,6 +370,8 @@ def on_text(chat_id, t):
         return start_quiz(chat_id)
     if t == "🧴 Моя полиця":
         return shelf_view(chat_id)
+    if t == "💎 Мій рівень" and level_visible(chat_id):
+        return my_level(chat_id)
     if t == "💬 Підтримка":
         return send(chat_id, "Напишіть нам — підкажемо із засобом і складом 💛\n📩 Instagram/сайт: antiagecosmetics.com.ua\n🕐 Пн–Пт 10:00–17:00")
     send(chat_id, "Натисніть кнопку внизу — або «🔄 Пройти підбір заново», щоб отримати рекомендації 😊")
@@ -317,6 +384,9 @@ def poll():
                 offset = u["update_id"] + 1
                 if "callback_query" in u:
                     cb = u["callback_query"]; log_msg(cb["message"]["chat"]["id"], "in", "[кнопка] " + cb.get("data", "")); on_callback(cb)
+                elif "message" in u and "contact" in u["message"]:
+                    m = u["message"]; log_msg(m["chat"]["id"], "in", "[контакт]")
+                    if level_visible(m["chat"]["id"]): on_contact(m)
                 elif "message" in u and "text" in u["message"]:
                     m = u["message"]; txt = m["text"]; log_msg(m["chat"]["id"], "in", txt)
                     if txt.startswith("/start"): on_start(m["chat"]["id"], txt.split(" ", 1)[1] if " " in txt else "")
