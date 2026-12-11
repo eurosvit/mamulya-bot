@@ -618,40 +618,33 @@ def loyal_total(phone, terms=None):
 def loyal_sums(terms=None):
     return dict(DB.execute(f"select phone, sum(amount) from orders where phone!='' and {loyal_f('', terms)} group by phone"))
 
-# Дозаливка магазину: замовлення, що записались у базу бота без магазину, перечитуємо з SalesDrive по телефону.
-# Повільно (1 запит/хв ≈ 60/год, ліміт SalesDrive 100/год), клієнтам нічого не шле, лише оновлює orders через save_order.
+# Дозаливка магазину: замовлення, що записались у базу бота без магазину, перечитуємо з SalesDrive за id.
+# Повільно (1 запит на 45 с ≈ 80/год, ліміт SalesDrive 100/год), клієнтам нічого не шле, лише оновлює orders через save_order.
 STOREFIX = {"running": False, "phones": 0, "done": 0, "orders": 0, "fixed": 0, "errors": 0, "started": 0, "finished": 0, "last": ""}
-STOREFIX_PAUSE = 60
+STOREFIX_PAUSE = 45
 
 def storefix_run():
+    # по одному замовленню за id (той самий надійний фільтр, що й у fetch_order); фільтр за телефоном у API не спрацював
     if STOREFIX["running"]: return
-    phones = [r[0] for r in DB.execute("select distinct phone from orders where coalesce(store,'')='' and coalesce(phone,'')!='' and status not in (6,7,13,15,8)")]
-    STOREFIX.update(running=True, phones=len(phones), done=0, orders=0, fixed=0, errors=0, started=time.time(), finished=0, last="")
+    ids = [r[0] for r in DB.execute("select order_id from orders where coalesce(store,'')='' and coalesce(phone,'')!='' and status not in (6,7,13,15,8) order by ts desc")]
+    STOREFIX.update(running=True, phones=len(ids), done=0, orders=0, fixed=0, errors=0, started=time.time(), finished=0, last="")
     try:
-        for ph in phones:
+        for oid in ids:
             for attempt in range(3):
                 try:
-                    before = DB.execute("select count(*) from orders where phone=? and coalesce(store,'')=''", (ph,)).fetchone()[0]
-                    page = 1
-                    while page <= 3:
-                        r = sd_get(f"?filter[phone]={ph}&limit=100&page={page}")
-                        data = r.get("data") or []; names = product_names(r)
-                        for o in data:
-                            c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) and o.get("contacts") else {}
-                            cph = norm_phone((c0.get("phone") or [""])[0] if c0 else "")
-                            if cph != ph: continue  # фільтр телефону в API частковий — чужі замовлення не чіпаємо
-                            save_order(o, names); STOREFIX["orders"] += 1
-                        if len(data) < 100: break
-                        page += 1; time.sleep(STOREFIX_PAUSE)
-                    after = DB.execute("select count(*) from orders where phone=? and coalesce(store,'')=''", (ph,)).fetchone()[0]
-                    STOREFIX["fixed"] += max(before - after, 0)
+                    r = sd_get(f"?filter[id][from]={oid}&filter[id][to]={oid}")
+                    o = next((x for x in (r.get("data") or []) if str(x.get("id")) == str(oid)), None)
+                    if o:
+                        save_order(o, product_names(r)); STOREFIX["orders"] += 1
+                        if (DB.execute("select coalesce(store,'') from orders where order_id=?", (str(oid),)).fetchone() or [""])[0]:
+                            STOREFIX["fixed"] += 1
                     break
                 except urllib.error.HTTPError as e:
-                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{ph}: {e}"[:200]
+                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{oid}: {e}"[:200]
                     time.sleep(15 * 60)  # ймовірно годинний ліміт SalesDrive — чекаємо й пробуємо ще
                 except Exception as e:
-                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{ph}: {e}"[:200]
-                    break  # не мережева помилка — повтор не допоможе, йдемо далі
+                    STOREFIX["errors"] += 1; STOREFIX["last"] = f"{oid}: {e}"[:200]
+                    break
             STOREFIX["done"] += 1
             time.sleep(STOREFIX_PAUSE)
     finally:
@@ -661,7 +654,7 @@ def storefix_line():
     f = STOREFIX
     if not f["started"]: return "Дозаливка магазинів ще не запускалась."
     st = "йде" if f["running"] else "завершена " + time.strftime("%d.%m %H:%M", time.localtime(f["finished"]))
-    return (f"Дозаливка магазинів: {st} · клієнтів {f['done']}/{f['phones']} · замовлень оновлено {f['orders']} · "
+    return (f"Дозаливка магазинів: {st} · замовлень перевірено {f['done']}/{f['phones']} · знайдено в SalesDrive {f['orders']} · "
             f"отримали магазин {f['fixed']} · помилок {f['errors']}" + (f" (остання: {f['last']})" if f["last"] else ""))
 
 def loyalcheck_page():
