@@ -635,7 +635,13 @@ def storefix_run():
                     r = sd_get(f"?filter[id][from]={oid}&filter[id][to]={oid}")
                     o = next((x for x in (r.get("data") or []) if str(x.get("id")) == str(oid)), None)
                     if o:
+                        c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) and o.get("contacts") else None
+                        if c0 is not None and isinstance(c0.get("phone"), str):
+                            c0["phone"] = [c0["phone"]]  # список замовлень може віддавати телефон рядком, save_order чекає список
+                        old_ph = (DB.execute("select phone from orders where order_id=?", (str(oid),)).fetchone() or [""])[0]
                         save_order(o, product_names(r)); STOREFIX["orders"] += 1
+                        if old_ph and (DB.execute("select phone from orders where order_id=?", (str(oid),)).fetchone() or [""])[0] != old_ph:
+                            DB.execute("update orders set phone=? where order_id=?", (old_ph, str(oid))); DB.commit()  # телефон не псуємо
                         if (DB.execute("select coalesce(store,'') from orders where order_id=?", (str(oid),)).fetchone() or [""])[0]:
                             STOREFIX["fixed"] += 1
                     break
