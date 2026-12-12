@@ -125,7 +125,16 @@ KB = {"keyboard": [[{"text": "🎁 Подарунки"}, {"text": "🎟 Мої �
                    [{"text": "💬 Менеджер"}]],
       "resize_keyboard": True, "is_persistent": True}
 
+class BlockedChat(Exception):
+    pass
+
+def _blocked(chat_id):
+    # заблокував/видалив бота — більше не пишемо (знімається, щойно людина сама щось надішле боту або розблокує)
+    try: return bool((DB.execute("select coalesce(blocked,0) from customers where chat_id=?", (chat_id,)).fetchone() or [0])[0])
+    except Exception: return False
+
 def send(chat_id, text, buttons=None):
+    if _blocked(chat_id): raise BlockedChat(f"chat {chat_id} blocked the bot")
     kw = dict(chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True)
     if buttons:  # [[("label","data_or_url"),...]]
         kw["reply_markup"] = {"inline_keyboard": [[
@@ -161,6 +170,7 @@ def send_photo(chat_id, path, caption):
     return json.load(urllib.request.urlopen(req, timeout=30))
 
 def send_photo_url(chat_id, photo_url, caption, buttons=None):
+    if _blocked(chat_id): raise BlockedChat(f"chat {chat_id} blocked the bot")
     # ponytail: фото/гіф/відео за URL — Telegram сам тягне; .gif та .mp4 шлемо як анімацію (автоплей, без звуку), інакше фото
     # старий хост Render спить і віддає HTML «waking up» замість картинки → Telegram відхиляє фото для всіх; беремо файл з нового хоста
     photo_url = re.sub(r"^https?://mamulya-bot\.onrender\.com", "https://mamulya-bot.memoram.com.ua", photo_url or "")
@@ -1438,6 +1448,18 @@ _upool = ThreadPoolExecutor(max_workers=8)
 
 def handle_update(u):
     try:
+        mcm = u.get("my_chat_member")
+        if mcm:  # людина заблокувала / розблокувала бота
+            st = ((mcm.get("new_chat_member") or {}).get("status") or "")
+            cid = (mcm.get("chat") or {}).get("id")
+            if cid and st == "kicked":
+                DB.execute("update customers set blocked=? where chat_id=? and coalesce(blocked,0)=0", (time.time(), cid)); DB.commit()
+            elif cid and st == "member":
+                DB.execute("update customers set blocked=0 where chat_id=? and coalesce(blocked,0)!=0", (cid,)); DB.commit()
+            return
+        cid = ((u.get("message") or {}).get("chat") or {}).get("id") or (((u.get("callback_query") or {}).get("message") or {}).get("chat") or {}).get("id")
+        if cid:  # сама написала / натиснула — точно не заблокований
+            DB.execute("update customers set blocked=0 where chat_id=? and coalesce(blocked,0)!=0", (cid,)); DB.commit()
         if "callback_query" in u: on_callback(u["callback_query"])
         elif "message" in u and "contact" in u["message"]:
             m = u["message"]; c = m["contact"]
