@@ -307,7 +307,44 @@ def create_coupon(chat_id):
     DB.execute("insert into coupons values(?,?,?,0)", (code, chat_id, exp)); DB.commit()
     return code, exp
 
+# Магазин із поля контакту «Магазин» (conmagazin) — для ручних замовлень без «Сайту». Варіанти (id → назва) беремо з meta.fields.
+SHOP_OPTS = {"52": "Mamulya"}  # id_52 = Mamulya (див. sd_create_order)
+SHOP_DIAG = {}
+def _learn_shop_opts(node, depth=0):
+    if depth > 4 or not isinstance(node, dict): return
+    for k, v in node.items():
+        if "magazin" in str(k).lower() and isinstance(v, dict) and isinstance(v.get("options"), list):
+            for op in v["options"]:
+                if isinstance(op, dict) and op.get("value") is not None:
+                    SHOP_OPTS[str(op["value"]).replace("id_", "")] = str(op.get("text") or "")
+            SHOP_DIAG["opts_key"] = str(k)
+        elif isinstance(v, dict):
+            _learn_shop_opts(v, depth + 1)
+
+def _shop_label(text):
+    t = (text or "").lower()
+    for kw, lab in (("mamul", "Mamulya.lviv"), ("мамул", "Mamulya.lviv"), ("modnamama", "Modnamama"), ("модна", "Modnamama"),
+                    ("znana", "Znana Mama"), ("знана", "Znana Mama"), ("lipoland", "Lipoland"), ("ліполенд", "Lipoland"), ("ліполанд", "Lipoland"),
+                    ("antiage", "AntiAge"), ("анти", "AntiAge"), ("rozetka", "Rozetka"), ("розетк", "Rozetka")):
+        if kw in t: return lab
+    return (text or "").strip()
+
+def contact_shop(o, c0):
+    raw = None
+    for src in (c0 or {}, o):
+        for k, v in src.items():
+            if "magazin" in str(k).lower() and v not in (None, "", [], {}):
+                raw = v; SHOP_DIAG.setdefault("raw", f"{k}={v!r}"[:120]); break
+        if raw is not None: break
+    if raw is None: return ""
+    if isinstance(raw, list): raw = raw[0] if raw else ""
+    if isinstance(raw, dict): raw = raw.get("text") or raw.get("name") or raw.get("value") or raw.get("id") or ""
+    key = str(raw).replace("id_", "").strip()
+    return _shop_label(SHOP_OPTS.get(key) or ("" if key.isdigit() else key))
+
 def product_names(resp):
+    try: _learn_shop_opts((resp.get("meta") or {}).get("fields") or {})
+    except Exception: pass
     try: return {o["value"]: o["text"] for o in resp["meta"]["fields"]["products"]["options"]}
     except Exception: return {}
 
@@ -371,6 +408,9 @@ def save_order(o, names=None):
     names = names or {}
     items = [p.get("name") or names.get(p.get("productId"), "") for p in o.get("products", [])]
     store = STORES.get(int(o.get("sajt") or 0), MARKETPLACE_FALLBACK if o.get("sajt") else "")
+    if not store:  # ручне замовлення без «Сайту» — магазин із поля контакту «Магазин»
+        try: store = contact_shop(o, c0)
+        except Exception as e: print("contact_shop", e)
     # ponytail: справжня дата замовлення з SalesDrive (orderTime), а не момент синку
     ots = time.time()
     raw = str(o.get("orderTime") or o.get("timeEntryOrder") or "")[:19]
@@ -661,7 +701,8 @@ def storefix_line():
     if not f["started"]: return "Дозаливка магазинів ще не запускалась."
     st = "йде" if f["running"] else "завершена " + time.strftime("%d.%m %H:%M", time.localtime(f["finished"]))
     return (f"Дозаливка магазинів: {st} · замовлень перевірено {f['done']}/{f['phones']} · знайдено в SalesDrive {f['orders']} · "
-            f"отримали магазин {f['fixed']} · помилок {f['errors']}" + (f" (остання: {f['last']})" if f["last"] else ""))
+            f"отримали магазин {f['fixed']} · помилок {f['errors']}" + (f" (остання: {f['last']})" if f["last"] else "")
+            + f" · поле магазину: {SHOP_DIAG.get('raw', 'не знайдено')} · варіантів: {len(SHOP_OPTS)}")
 
 def loyalcheck_page():
     # read-only звіт: хто змінить рівень, якщо ввімкнути LOYAL_RULE=terms
