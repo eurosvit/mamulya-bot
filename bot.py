@@ -2738,6 +2738,10 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/near" and authed:
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
             self.wfile.write(near_page().encode()); return
+        if u.path == "/loyal" and authed:  # баланс лояльності за правилом програми — для AntiAge-бота (той самий ADMIN_KEY)
+            ph = norm_phone(qs.get("phone", [""])[0])
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"phone": ph, "total": loyal_total(ph, terms=True) if ph else 0}).encode()); return
         if u.path == "/storefix" and authed:  # запустити дозаливку магазину (фоново, ~1 запит/хв); повторний виклик — лише статус
             if qs.get("go", [""])[0] == "1" and not STOREFIX["running"]:
                 threading.Thread(target=storefix_run, daemon=True).start(); time.sleep(0.5)
