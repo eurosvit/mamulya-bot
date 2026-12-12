@@ -731,10 +731,13 @@ def loyalcheck_page():
         else: down += 1
         rows.append((rank[ln] - rank[lo], ph, o, n_, lo or "—", ln or "—"))
     rows.sort(key=lambda r: (r[0], -r[2]))
+    def dropped(ph):  # які замовлення старе правило рахувало, а нове — ні: магазин/статус і сума
+        q = f"select coalesce(nullif(store,''),'без магазину'), status, sum(amount) from orders where phone=? and {loyal_f('', False)} and not ({loyal_f('', True)}) group by 1, 2 order by 3 desc"
+        return ", ".join(f"{st} (ст.{stt}): {fmt_(a)}" for st, stt, a in DB.execute(q, (ph,))) or "—"
     nostore = DB.execute("select count(*), coalesce(sum(amount),0) from orders where status=5 and coalesce(store,'')=''").fetchone()
     fmt_ = lambda x: f"{x:,.0f}".replace(",", " ")
     body = "".join(f"<tr><td>{ph}</td><td>{nm.get(ph, '—')}</td><td class=n>{fmt_(o)}</td><td class=n>{fmt_(n_)}</td>"
-                   f"<td>{lo} → <b>{ln}</b></td><td class=n>{'🤖' if ph in in_bot else '—'}</td></tr>" for _, ph, o, n_, lo, ln in rows[:1000])
+                   f"<td>{lo} → <b>{ln}</b></td><td>{dropped(ph)}</td><td class=n>{'🤖' if ph in in_bot else '—'}</td></tr>" for _, ph, o, n_, lo, ln in rows[:1000])
     state = "УВІМКНЕНО (LOYAL_RULE=terms)" if LOYAL_TERMS else "вимкнено — бот рахує по-старому"
     return f"""<!doctype html><html lang=uk><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Перевірка правила лояльності</title>{CAB_CSS}
@@ -744,7 +747,7 @@ def loyalcheck_page():
 <p><b>{storefix_line()}</b></p>
 <p>Знизять рівень: <b>{down}</b> · Підвищать: <b>{up}</b> · Рівень не зміниться (з рівнем): <b>{same}</b><br>
 Отримані замовлення без магазину (випадуть з балансу): <b>{nostore[0]}</b> на {fmt_(nostore[1])} грн</p>
-<table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
+<table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th>Що не враховано</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
 {'<p>Показано 1000 з ' + str(len(rows)) + '</p>' if len(rows) > 1000 else ''}</section></div></html>"""
 SPIR_BANNER = os.environ.get("SPIR_BANNER", "https://mamulya-bot.memoram.com.ua/spir.jpg")  # банер офера (бот віддає сам)
 REVIEW_LINK = os.environ.get("REVIEW_LINK", "https://g.page/r/CaKOUgSoR6BJEAE/review")  # пряме посилання на Google-відгук
