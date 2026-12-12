@@ -125,7 +125,16 @@ KB = {"keyboard": [[{"text": "🎁 Подарунки"}, {"text": "🎟 Мої �
                    [{"text": "💬 Менеджер"}]],
       "resize_keyboard": True, "is_persistent": True}
 
+class BlockedChat(Exception):
+    pass
+
+def _blocked(chat_id):
+    # заблокував/видалив бота — більше не пишемо (знімається, щойно людина сама щось надішле боту або розблокує)
+    try: return bool((DB.execute("select coalesce(blocked,0) from customers where chat_id=?", (chat_id,)).fetchone() or [0])[0])
+    except Exception: return False
+
 def send(chat_id, text, buttons=None):
+    if _blocked(chat_id): raise BlockedChat(f"chat {chat_id} blocked the bot")
     kw = dict(chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True)
     if buttons:  # [[("label","data_or_url"),...]]
         kw["reply_markup"] = {"inline_keyboard": [[
@@ -161,6 +170,7 @@ def send_photo(chat_id, path, caption):
     return json.load(urllib.request.urlopen(req, timeout=30))
 
 def send_photo_url(chat_id, photo_url, caption, buttons=None):
+    if _blocked(chat_id): raise BlockedChat(f"chat {chat_id} blocked the bot")
     # ponytail: фото/гіф/відео за URL — Telegram сам тягне; .gif та .mp4 шлемо як анімацію (автоплей, без звуку), інакше фото
     # старий хост Render спить і віддає HTML «waking up» замість картинки → Telegram відхиляє фото для всіх; беремо файл з нового хоста
     photo_url = re.sub(r"^https?://mamulya-bot\.onrender\.com", "https://mamulya-bot.memoram.com.ua", photo_url or "")
@@ -721,10 +731,13 @@ def loyalcheck_page():
         else: down += 1
         rows.append((rank[ln] - rank[lo], ph, o, n_, lo or "—", ln or "—"))
     rows.sort(key=lambda r: (r[0], -r[2]))
+    def dropped(ph):  # які замовлення старе правило рахувало, а нове — ні: магазин/статус і сума
+        q = f"select coalesce(nullif(store,''),'без магазину'), status, sum(amount) from orders where phone=? and {loyal_f('', False)} and not ({loyal_f('', True)}) group by 1, 2 order by 3 desc"
+        return ", ".join(f"{st} (ст.{stt}): {fmt_(a)}" for st, stt, a in DB.execute(q, (ph,))) or "—"
     nostore = DB.execute("select count(*), coalesce(sum(amount),0) from orders where status=5 and coalesce(store,'')=''").fetchone()
     fmt_ = lambda x: f"{x:,.0f}".replace(",", " ")
     body = "".join(f"<tr><td>{ph}</td><td>{nm.get(ph, '—')}</td><td class=n>{fmt_(o)}</td><td class=n>{fmt_(n_)}</td>"
-                   f"<td>{lo} → <b>{ln}</b></td><td class=n>{'🤖' if ph in in_bot else '—'}</td></tr>" for _, ph, o, n_, lo, ln in rows[:1000])
+                   f"<td>{lo} → <b>{ln}</b></td><td>{dropped(ph)}</td><td class=n>{'🤖' if ph in in_bot else '—'}</td></tr>" for _, ph, o, n_, lo, ln in rows[:1000])
     state = "УВІМКНЕНО (LOYAL_RULE=terms)" if LOYAL_TERMS else "вимкнено — бот рахує по-старому"
     return f"""<!doctype html><html lang=uk><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Перевірка правила лояльності</title>{CAB_CSS}
@@ -734,7 +747,7 @@ def loyalcheck_page():
 <p><b>{storefix_line()}</b></p>
 <p>Знизять рівень: <b>{down}</b> · Підвищать: <b>{up}</b> · Рівень не зміниться (з рівнем): <b>{same}</b><br>
 Отримані замовлення без магазину (випадуть з балансу): <b>{nostore[0]}</b> на {fmt_(nostore[1])} грн</p>
-<table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
+<table><tr><th>Телефон</th><th>Імʼя</th><th class=n>Зараз, грн</th><th class=n>Нове, грн</th><th>Рівень</th><th>Що не враховано</th><th class=n>Бот</th></tr>{body or '<tr><td>ніхто</td></tr>'}</table>
 {'<p>Показано 1000 з ' + str(len(rows)) + '</p>' if len(rows) > 1000 else ''}</section></div></html>"""
 SPIR_BANNER = os.environ.get("SPIR_BANNER", "https://mamulya-bot.memoram.com.ua/spir.jpg")  # банер офера (бот віддає сам)
 REVIEW_LINK = os.environ.get("REVIEW_LINK", "https://g.page/r/CaKOUgSoR6BJEAE/review")  # пряме посилання на Google-відгук
@@ -1438,6 +1451,18 @@ _upool = ThreadPoolExecutor(max_workers=8)
 
 def handle_update(u):
     try:
+        mcm = u.get("my_chat_member")
+        if mcm:  # людина заблокувала / розблокувала бота
+            st = ((mcm.get("new_chat_member") or {}).get("status") or "")
+            cid = (mcm.get("chat") or {}).get("id")
+            if cid and st == "kicked":
+                DB.execute("update customers set blocked=? where chat_id=? and coalesce(blocked,0)=0", (time.time(), cid)); DB.commit()
+            elif cid and st == "member":
+                DB.execute("update customers set blocked=0 where chat_id=? and coalesce(blocked,0)!=0", (cid,)); DB.commit()
+            return
+        cid = ((u.get("message") or {}).get("chat") or {}).get("id") or (((u.get("callback_query") or {}).get("message") or {}).get("chat") or {}).get("id")
+        if cid:  # сама написала / натиснула — точно не заблокований
+            DB.execute("update customers set blocked=0 where chat_id=? and coalesce(blocked,0)!=0", (cid,)); DB.commit()
         if "callback_query" in u: on_callback(u["callback_query"])
         elif "message" in u and "contact" in u["message"]:
             m = u["message"]; c = m["contact"]
