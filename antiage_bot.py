@@ -55,35 +55,35 @@ def sd_order(order_id):
         return None  # never fall back to data[0]: that is someone else's order
     except Exception as e: print("sd_order", e); return None
 
-# Спільний баланс лояльності (умови програми): лише ОТРИМАНІ замовлення (statusId 5) з 5 магазинів —
-# Mamulya.lviv, Modnamama, Znana Mama, Lipoland, AntiAge. Rozetka, Hubber та інші маркетплейси не рахуються.
-LOYAL_SAJTS = {94, 97, 134, 120, 150, 157, 164, 170, 22, 46}
-SD_TOTAL_TTL = 6 * 3600
+# Спільний баланс лояльності (умови програми): лише ОТРИМАНІ замовлення з 5 магазинів (Mamulya.lviv, Modnamama,
+# Znana Mama, Lipoland, AntiAge). Рахує mamulya-bot по своїй базі (/loyal) — SalesDrive не вміє фільтрувати за телефоном
+# (filter[phone] ігнорується й віддає всю CRM). None = не вдалося порахувати (НЕ 0).
+SD_TOTAL_TTL = 3600
 _sd_cache = {}  # phone -> (ts, total)
 
+def _loyal_url(phone):
+    u = os.environ.get("LOYAL_URL", "")  # напр. https://mamulya-bot.memoram.com.ua/loyal?key=...
+    if not u:
+        from urllib.parse import urlparse, parse_qs
+        peer = os.environ.get("PEER_ADMIN", "")
+        pu = urlparse(peer); key = (parse_qs(pu.query).get("key") or [""])[0]
+        if not (pu.scheme and pu.netloc and key): return ""
+        u = f"{pu.scheme}://{pu.netloc}/loyal?key={key}"
+    return u + ("&" if "?" in u else "?") + "phone=" + phone
+
 def sd_total(phone, fresh=False):
-    if not SD_KEY or not phone: return 0
+    if not phone: return 0
     phone = norm_phone(phone)
     hit = _sd_cache.get(phone)
     if hit and not fresh and time.time() - hit[0] < SD_TOTAL_TTL: return hit[1]
-    sj = "".join(f"&filter[sajt][]={s}" for s in sorted(LOYAL_SAJTS))
-    total = 0.0; seen = set()
+    url = _loyal_url(phone)
+    if not url: return hit[1] if hit else None
     try:
-        for page in range(1, 11):  # ≤1000 замовлень на телефон
-            req = urllib.request.Request(f"https://aleyana.salesdrive.me/api/order/list/?filter[phone]={phone}&filter[statusId][]=5{sj}&limit=100&page={page}", headers={"Form-Api-Key": SD_KEY})
-            data = json.load(urllib.request.urlopen(req, timeout=20)).get("data") or []
-            for o in data:
-                oid = str(o.get("id"))
-                if oid in seen or int(o.get("statusId") or 0) != 5 or int(o.get("sajt") or 0) not in LOYAL_SAJTS: continue
-                c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) and o.get("contacts") else {}
-                cph = (c0.get("phone") or [""])[0] if isinstance(c0.get("phone"), list) else (c0.get("phone") or "")
-                if cph and norm_phone(cph) != phone: continue  # фільтр телефону в API частковий — чужі замовлення не рахуємо
-                seen.add(oid); total += float(o.get("paymentAmount") or 0)
-            if len(data) < 100: break
-            time.sleep(1)
+        r = json.load(urllib.request.urlopen(url, timeout=15))
+        total = float(r["total"])
     except Exception as e:
         print("sd_total", e)
-        return hit[1] if hit else 0  # помилка API — краще старе значення, ніж «0»
+        return hit[1] if hit else None
     _sd_cache[phone] = (time.time(), total)
     return total
 
@@ -105,13 +105,15 @@ def my_level(chat_id):
         return tg("sendMessage", chat_id=chat_id, parse_mode="HTML", reply_markup=CONTACT_KB,
                   text="💎 Щоб показати ваш рівень, підтвердіть номер телефону — кнопка «📱 Підтвердити номер» нижче 👇")
     total = sd_total(phone)
+    if total is None:
+        return send(chat_id, "💎 Не вдалося порахувати ваш рівень саме зараз 🙏 Спробуйте, будь ласка, трохи пізніше.")
     cur = next(((t, p, nm) for t, p, nm in LVL if total >= t), None)
     nxt = ([l for l in reversed(LVL) if total < l[0]] or [None])[0]
     f = lambda x: f"{x:,.0f}".replace(",", " ")
     msg = f"💎 Ваші отримані замовлення в наших магазинах разом: <b>{f(total)} грн</b>\n"
     msg += f"Рівень: <b>{cur[2]}</b> — постійна знижка <b>{cur[1]}%</b>\n" if cur else "Рівень: на старті програми 🚀\n"
     if nxt: msg += f"До рівня «{nxt[2]}» ({nxt[1]}%) лишилось <b>{f(nxt[0] - total)} грн</b>\n"
-    msg += "\n<i>Рахуються отримані замовлення з Mamulya.lviv, Modnamama, Znana Mama, Lipoland та AntiAge. Оновлюється раз на кілька годин.</i>"
+    msg += "\n<i>Рахуються отримані замовлення з Mamulya.lviv, Modnamama, Znana Mama, Lipoland та AntiAge. Оновлюється щогодини.</i>"
     return send(chat_id, msg)
 
 def on_contact(m):
@@ -148,6 +150,7 @@ def give_gift(chat_id, gift):
 
 def level_line(phone):
     total = sd_total(phone)
+    if total is None: return None
     cur = next(((t, p, n) for t, p, n in LVL if total >= t), None)
     if not cur: return None
     return f"💎 Ваші покупки: <b>{total:,.0f} грн</b> — постійна знижка <b>{cur[1]}%</b> (рівень «{cur[2]}») діє на всі замовлення!".replace(",", " ")
@@ -159,7 +162,9 @@ TIER_UP = {
     "Діамант": "💎 Найвищий рівень — «Діамант»! <b>10%</b> на все, подарунок у кожне замовлення й особистий підбір. Дякуємо, що ви з нами ✨",
 }
 def tier_up(chat_id, phone):
-    cur = next(((t, p, nm) for t, p, nm in LVL if sd_total(phone) >= t), None)
+    total = sd_total(phone)
+    if total is None: return False
+    cur = next(((t, p, nm) for t, p, nm in LVL if total >= t), None)
     if not cur: return False
     nm = cur[2]
     if DB.execute("select 1 from sent where chat_id=? and key=?", (chat_id, f"tier:{nm}")).fetchone(): return False
@@ -395,7 +400,7 @@ def poll():
             print("poll", e); time.sleep(5)
 
 def replenish_text(phone):
-    total = sd_total(phone)
+    total = sd_total(phone) or 0
     cur = next(((t, p, n) for t, p, n in LVL if total >= t), None)
     base = "Ваш догляд, мабуть, добігає кінця 💧 Час поповнити запас, щоб не переривати рутину."
     code = os.environ.get("ANTIAGE_REPEAT_CODE", "")
