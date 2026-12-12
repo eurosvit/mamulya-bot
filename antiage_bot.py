@@ -91,6 +91,10 @@ def level_visible(chat_id):
     # кнопки рівня/номера: поки лише адміни; всім — ANTIAGE_LEVEL=all у .env
     return chat_id in ADMINS or os.environ.get("ANTIAGE_LEVEL", "").strip().lower() == "all"
 
+def confirmed_phone(chat_id):
+    r = DB.execute("select coalesce(phone,'') from users where chat_id=?", (chat_id,)).fetchone()
+    return r[0] if r and r[0] else ""
+
 def user_phone(chat_id):
     r = DB.execute("select coalesce(phone,'') from users where chat_id=?", (chat_id,)).fetchone()
     if r and r[0]: return r[0]
@@ -114,7 +118,11 @@ def my_level(chat_id):
     msg += f"Рівень: <b>{cur[2]}</b> — постійна знижка <b>{cur[1]}%</b>\n" if cur else "Рівень: на старті програми 🚀\n"
     if nxt: msg += f"До рівня «{nxt[2]}» ({nxt[1]}%) лишилось <b>{f(nxt[0] - total)} грн</b>\n"
     msg += "\n<i>Рахуються отримані замовлення з Mamulya.lviv, Modnamama, Znana Mama, Lipoland та AntiAge. Оновлюється щогодини.</i>"
-    return send(chat_id, msg)
+    r = send(chat_id, msg)
+    if not confirmed_phone(chat_id):  # номер узято із замовлення за посиланням — даємо підтвердити свій
+        tg("sendMessage", chat_id=chat_id, parse_mode="HTML", reply_markup=CONTACT_KB,
+           text=f"Рахую за номером …{phone[-4:]}. Це не ваш номер? Натисніть «📱 Підтвердити номер» нижче 👇")
+    return r
 
 def on_contact(m):
     chat_id = m["chat"]["id"]; c = m["contact"]
