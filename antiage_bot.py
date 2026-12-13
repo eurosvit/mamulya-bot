@@ -2,7 +2,7 @@
 """AntiAge Cosmetics бот (@AntiAgeCosmetics_Bot) — квіз-підбір догляду, перенесений із SendPulse.
 Тільки stdlib. ENV: BOT_TOKEN, ADMIN_IDS, ADMIN_KEY, PEER_ADMIN (URL кабінету Mamulya), DB, PORT
 """
-import json, os, sqlite3, threading, time, urllib.request
+import json, os, sqlite3, threading, time, urllib.request, urllib.error
 os.environ["TZ"] = "Europe/Kyiv"
 try: time.tzset()
 except Exception: pass
@@ -25,6 +25,8 @@ create table if not exists recovered(order_id text primary key, ts real, amount 
 """)
 if "phone" not in [r[1] for r in DB.execute("pragma table_info(users)")]:
     DB.execute("alter table users add column phone text default ''"); DB.commit()
+if "blocked" not in [r[1] for r in DB.execute("pragma table_info(users)")]:
+    DB.execute("alter table users add column blocked int default 0"); DB.commit()
 DAY = 86400
 SITE = "https://antiagecosmetics.com.ua"
 SD_KEY = os.environ.get("SALESDRIVE_KEY", "")
@@ -238,9 +240,33 @@ RECS = {
 DRIPS = [(2, "d2", "Ваш промокод <code>ANTIAGE10</code> (−10% на перше замовлення) ще діє 💛 Якщо сумніваєтесь у виборі — напишіть нам, підкажемо під ваш тип шкіри."),
          (5, "d5", "Нагадуємо востаннє: промокод <code>ANTIAGE10</code> діє ще 2 дні ⏰ Після цього більше не турбуватимемо 😊")]
 
+class BlockedChat(Exception):
+    pass
+
+SEND_METHODS = ("sendMessage", "sendPhoto", "sendDocument", "sendMediaGroup", "copyMessage", "forwardMessage")
+
+def _blocked(chat_id):
+    try:
+        r = DB.execute("select blocked from users where chat_id=?", (chat_id,)).fetchone()
+        return bool(r and r[0])
+    except Exception: return False
+
+def set_blocked(chat_id, v):
+    try:
+        DB.execute("update users set blocked=? where chat_id=?", (1 if v else 0, chat_id)); DB.commit()
+    except Exception as e: print("set_blocked", e)
+
 def tg(method, **kw):
+    cid = kw.get("chat_id")
+    if method in SEND_METHODS and cid and _blocked(cid):
+        raise BlockedChat(f"chat {cid} blocked the bot")
     req = urllib.request.Request(API + method, json.dumps(kw).encode(), {"Content-Type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=30))
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=30))
+    except urllib.error.HTTPError as e:
+        if e.code == 403 and method in SEND_METHODS and cid:
+            set_blocked(cid, True)  # бот заблокований або акаунт видалено — більше не пишемо
+        raise
 
 def log_msg(chat_id, direction, text):
     try:
@@ -395,6 +421,12 @@ def poll():
         try:
             for u in tg("getUpdates", offset=offset, timeout=50)["result"]:
                 offset = u["update_id"] + 1
+                if "my_chat_member" in u:
+                    mc = u["my_chat_member"]; st = mc.get("new_chat_member", {}).get("status")
+                    if st in ("kicked", "member"): set_blocked(mc["chat"]["id"], st == "kicked")
+                    continue
+                src = u.get("message") or (u.get("callback_query") or {}).get("message")
+                if src and _blocked(src["chat"]["id"]): set_blocked(src["chat"]["id"], False)
                 if "callback_query" in u:
                     cb = u["callback_query"]; log_msg(cb["message"]["chat"]["id"], "in", "[кнопка] " + cb.get("data", "")); on_callback(cb)
                 elif "message" in u and "contact" in u["message"]:
