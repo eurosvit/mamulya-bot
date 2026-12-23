@@ -17,7 +17,7 @@ def memo_category(items):
             return cat
     return "clothing"
 
-import os as _os
+import os as _os, re as _re
 # куди Яна заллє гіфки (той самий /uploads/images, де лого); можна перевизначити env MAIL_ASSET_BASE
 ASSET = _os.environ.get("MAIL_ASSET_BASE", "https://mamulya.lviv.ua/uploads/images").rstrip("/")
 _TRACK = _os.environ.get("TRACK_BASE", "https://mamulya-bot.memoram.com.ua").rstrip("/")
@@ -309,3 +309,114 @@ def order_memo_html(items=None, ttn=None, cod=None, okey=None):
             + _div("div-return.gif") + RETURNS[cat] + _RETURN_NOTE
             + pay
             + tail).replace("</body>", _px(okey)+"</body>")
+
+
+# ---- лист «реквізити для оплати»: IBAN → повна сума, наложка → передплата 200 грн ----
+import base64 as _b64
+from html import escape as _esc
+
+def _money(n):  # 2497.05 → «2 497,05 грн», 1280.0 → «1 280 грн»
+    n = round(float(n or 0), 2)
+    s = f"{n:,.0f}" if n == int(n) else f"{n:,.2f}"
+    return s.replace(",", " ").replace(".", ",") + " грн"
+
+def iban_ok(iban):  # контрольна сума IBAN: ловить описку в .env до того, як гроші підуть не туди
+    if not _re.fullmatch(r"UA\d{27}", iban or ""): return False
+    return int("".join(str(int(c, 36)) for c in iban[4:] + iban[:4])) % 97 == 1
+
+def nbu_link(req, amount, purpose):
+    # QR/посилання НБУ (формат 002): відкриває застосунок банку з уже заповненими реквізитами й сумою
+    body = "\n".join(["BCD", "002", "1", "UCT", "", req["name"], req["iban"], f"UAH{float(amount):.2f}", req["code"], "", "", purpose, ""])
+    return "https://bank.gov.ua/qr/" + _b64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+
+def pay_split(cod, total, deposit=200):
+    """(платимо зараз, решта при отриманні)"""
+    total = round(float(total or 0), 2)
+    now = min(deposit, total) if cod else total
+    return now, round(total - now, 2)
+
+def payment_subject(cod, oid, total):
+    now, _ = pay_split(cod, total)
+    return (f"Передплата {_money(now)} за замовлення №{oid} 💗" if cod else f"Реквізити для оплати замовлення №{oid} – {_money(now)}")
+
+def _pay_row(label, value, last=False):
+    line = "" if last else "border-bottom:1px solid #f4ece9;"
+    return (f'<tr><td style="padding:11px 16px;{line}"><div style="font-size:12.5px;color:#9a8b90;">{label}</div>'
+            f'<div style="font-size:15px;font-weight:700;color:#3a2f34;line-height:1.45;margin-top:2px;word-break:break-word;">{value}</div></td></tr>')
+
+def _pay_btn(url, label, solid=True):
+    look = "background:#E05A50;color:#fff;" if solid else "background:#ffffff;color:#E05A50;"
+    return (f'<a href="{_esc(url)}" style="display:block;width:250px;box-sizing:border-box;{look}text-decoration:none;font-size:14px;font-weight:600;'
+            f'padding:13px 10px;border-radius:10px;border:1.5px solid #E05A50;margin:8px auto;text-align:center;">{label}</a>')
+
+def payment_html(cod, oid, total, req, name=None, rows=None, okey=None):
+    """cod: True — наложка (передплата), False — оплата за реквізитами (вся сума).
+    req = {"name","iban","code"}; rows = [(назва, ціна за шт., кількість)]"""
+    now, rest = pay_split(cod, total)
+    purpose = f"{'Передплата' if cod else 'Оплата'} за замовлення №{oid}"
+    hello = f"{_esc(name)}, дякуємо за замовлення!" if name else "Дякуємо за замовлення!"
+    if cod:
+        lead = f"Ми його отримали. Залишився один крок: передплата <b>{_money(now)}</b>, і ми почнемо готувати посилку."
+        pre = f"Передплата {_money(now)} бронює ваше замовлення. Реквізити всередині листа."
+        note = "Передплата <b>входить у вартість</b> замовлення."
+        if rest: note += f"<br>При отриманні, після огляду: <b style=\"white-space:nowrap\">{_money(rest)}</b>"
+        after = [f"Щойно отримаємо передплату, почнемо готувати замовлення.",
+                 "Доставку й комісію за післяплату Нова Пошта рахує окремо при отриманні."]
+        if rest: after.append(f"Щоб не платити комісію, можна одразу сплатити всю суму, <b style=\"white-space:nowrap\">{_money(total)}</b>, за тими самими реквізитами.")
+        after.append("Якщо відмовитесь від посилки після відправлення, передплата не повертається.")
+    else:
+        lead = "Ми його отримали. Залишилося оплатити, реквізити трохи нижче."
+        pre = f"До сплати {_money(now)}. Реквізити всередині листа."
+        note = "Це повна вартість товарів у замовленні."
+        after = ["Щойно отримаємо оплату, почнемо готувати замовлення."]
+    after.insert(0, "Надішліть нам квитанцію у Viber чи Telegram або просто у відповідь на цей лист.")
+    after.append("Якщо товару не виявиться в наявності, повернемо всю сплачену суму протягом 3 робочих днів.")
+    goods = [f"{_esc(n)}{f' × {q:g}' if q != 1 else ''}" + (f' — <span style="white-space:nowrap">{_money(p * q)}</span>' if p else "")
+             for n, p, q in (rows or [])]
+    lis = "".join(f"<li>{a}</li>" for a in after)
+    utm = "utm_source=email&utm_medium=email&utm_campaign=payment"
+    top = _TOP[:_TOP.index("  <tr><td style=\"background:#E05A50")]  # та сама обгортка, що в памятці
+    top = (top.replace("Памятка Mamulya.lviv", f"Оплата замовлення №{oid}")
+              .replace("Збережіть цей лист: як прийняти посилку, оглянути та оформити повернення чи обмін 💗", pre))
+    tail = _TAIL[_TAIL.index("  <tr><td style=\"padding:14px 22px 28px"):].replace("utm_campaign=memo", "utm_campaign=payment")
+    return (top + f"""
+  <tr><td style="background:#E05A50;padding:9px 16px;text-align:center;">
+    <span style="color:#ffffff;font-size:12px;font-weight:700;letter-spacing:.6px;">ЗАМОВЛЕННЯ №{oid} · ОЧІКУЄ {'ПЕРЕДПЛАТИ' if cod else 'ОПЛАТИ'}</span>
+  </td></tr>
+  <tr><td style="background:#ffffff;padding:22px 22px 10px;text-align:center;">
+    <a href="https://mamulya.lviv.ua/?{utm}&utm_content=header"><img src="{ASSET}/logo-mamulya-lviv.png" width="210" alt="Mamulya.lviv" style="width:210px;max-width:66%;height:auto;" /></a>
+  </td></tr>
+  <tr><td style="padding:8px 22px 6px;text-align:center;">
+    <h1 style="margin:0 0 8px;font-size:23px;color:#3a2f34;font-weight:700;">{hello}</h1>
+    <p style="margin:0;font-size:15px;line-height:1.6;color:#6e5f65;">{lead}</p>
+  </td></tr>
+  <tr><td style="padding:16px 22px 4px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FCEBEA;border-radius:14px;"><tr><td style="padding:18px 20px;text-align:center;">
+      <div style="font-size:14px;color:#6e5f65;">{'Передплата зараз' if cod else 'До сплати'}</div>
+      <div style="font-size:30px;line-height:1.3;font-weight:700;color:#E05A50;white-space:nowrap;">{_money(now)}</div>
+      <p style="margin:6px 0 12px;font-size:14px;line-height:1.6;color:#4a3f44;">{note}</p>
+      <a href="{nbu_link(req, now, purpose)}" style="display:inline-block;background:#E05A50;color:#fff;text-decoration:none;font-size:15px;font-weight:700;padding:15px 30px;border-radius:12px;box-shadow:0 3px 10px rgba(224,90,80,.28);">Оплатити в застосунку банку</a>
+      <p style="margin:10px 0 0;font-size:12.5px;line-height:1.6;color:#8a7a80;">Натисніть із телефона: відкриється monobank, Приват24 чи інший банк, а сума й реквізити підставляться самі. Якщо спершу з’явиться проміжна сторінка, натисніть на ній посилання bank.gov.ua, це сайт Нацбанку.</p>
+    </td></tr></table>
+  </td></tr>
+  <tr><td style="padding:14px 22px 4px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf7ee;border-radius:14px;"><tr><td style="padding:16px 20px;">
+      <div style="font-size:17px;font-weight:700;color:#c79a3e;margin-bottom:10px;">💳 Реквізити</div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;">
+        {_pay_row("Отримувач", _esc(req["name"]))}{_pay_row("IBAN", _esc(req["iban"]))}{_pay_row("ІПН / ЄДРПОУ", _esc(req["code"]))}{_pay_row("Сума", _money(now))}{_pay_row("Призначення платежу", purpose, True)}
+      </table>
+      <p style="margin:10px 0 0;font-size:12.5px;line-height:1.6;color:#8a7a80;">Щоб скопіювати, затримайте палець на потрібному рядку.</p>
+    </td></tr></table>
+  </td></tr>
+  {_items_block(goods)}
+  <tr><td style="padding:14px 22px 4px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef6f0;border-radius:14px;"><tr><td style="padding:18px 20px;">
+      <div style="font-size:17px;font-weight:700;color:#3f9d6c;">✅ Після оплати</div>
+      <ul style="margin:10px 0 0;padding-left:20px;font-size:14.5px;line-height:1.7;color:#4a3f44;">{lis}</ul>
+    </td></tr></table>
+  </td></tr>
+  <tr><td style="padding:20px 22px 6px;text-align:center;">
+    {_pay_btn("https://t.me/+380636324010", "Надіслати квитанцію в Telegram")}
+    {_pay_btn(f"https://mamulya.lviv.ua/dostavka-i-oplata?{utm}&utm_content=btn_dostavka", "Доставка та оплата", False)}
+  </td></tr>
+""" + tail).replace("</body>", _px(okey) + "</body>")

@@ -8,7 +8,8 @@ try: time.tzset()
 except Exception: pass
 
 from rules import infer_stage, gifts_for, LIFECYCLE, STAGE_RULES, GIFTS, TEXTS as T, STAGE_PITCH
-from emails import order_memo_html, memo_category, MEMO_SUBJECT, delivered_html, DELIVERED_SUBJECT
+from emails import (order_memo_html, memo_category, MEMO_SUBJECT, delivered_html, DELIVERED_SUBJECT,
+                    payment_html, payment_subject, iban_ok)
 
 TOKEN = os.environ["BOT_TOKEN"]
 API = f"https://api.telegram.org/bot{TOKEN}/"
@@ -2071,7 +2072,10 @@ def sd_order(order_id):
         urllib.request.Request(url, headers={"Form-Api-Key": os.environ.get("SALESDRIVE_KEY", "")}), timeout=20))
     # беремо лише рядок з точним id — ніколи не rows[0]: це може бути чуже замовлення
     o = next((r for r in (resp.get("data") or []) if str(r.get("id")) == str(order_id)), None)
-    if not o: return None
+    return enrich_order(o, resp) if o else None
+
+def enrich_order(o, resp):
+    # додає розшифровані поля; resp — відповідь API або тіло вебхука (в обох є meta з довідниками)
     names = product_names(resp)
     o["_rows"] = []
     for p in o.get("products", []):
@@ -2084,8 +2088,51 @@ def sd_order(order_id):
     o["_coupon"] = (m.group(1), float(m.group(2))) if m else None
     pm_opts = {x.get("value"): (x.get("text") or "") for x in
                ((((resp.get("meta") or {}).get("fields") or {}).get("payment_method") or {}).get("options") or [])}
-    o["_cod"] = is_cod(o.get("payment_method"), pm_opts.get(o.get("payment_method")))
+    o["_pm_text"] = pm_opts.get(o.get("payment_method")) or ""
+    o["_cod"] = is_cod(o.get("payment_method"), o["_pm_text"])
     return o
+
+# ---- лист з реквізитами одразу після оформлення (LiqPay на сайті більше нема) ----
+IBAN_KEYWORDS = ("реквізит", "реквизит", "iban", "рахунок", "фоп")
+ST_NEW = 1
+
+def pay_req():
+    # реквізити лише в .env (репозиторій публічний); None → лист не шлемо
+    req = {"name": os.environ.get("PAY_NAME", "").strip(), "code": os.environ.get("PAY_CODE", "").strip(),
+           "iban": os.environ.get("PAY_IBAN", "").replace(" ", "").upper()}
+    return req if req["name"] and req["code"] and iban_ok(req["iban"]) else None
+
+def pay_kind(pm_val, pm_text):
+    # 'cod' → передплата 200 грн, 'iban' → вся сума, None → лист не потрібен (Оплата частинами, картка тощо)
+    if is_cod(pm_val, pm_text): return "cod"
+    return "iban" if any(k in (pm_text or "").lower() for k in IBAN_KEYWORDS) else None
+
+def order_age(o):
+    raw = str(o.get("orderTime") or "")[:19].replace("T", " ")
+    try: return time.time() - time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S"))
+    except Exception: return 0
+
+def pay_mail(o, body):
+    # раз на замовлення: нове, з Mamulya.lviv, ще не оплачене, оформлене за останні 2 дні
+    req = pay_req()
+    if os.environ.get("PAY_LIVE") != "1" or not req: return
+    if int(o.get("statusId") or 0) != ST_NEW or STORES.get(int(o.get("sajt") or 0)) != "Mamulya.lviv": return
+    if float(o.get("payedAmount") or 0) > 0 or float(o.get("paymentAmount") or 0) <= 0 or order_age(o) > 2 * DAY: return
+    c0 = (o.get("contacts") or [{}])[0] if isinstance(o.get("contacts"), list) else {}
+    emv = c0.get("email"); em = (emv[0] if isinstance(emv, list) and emv else (emv or "")).strip()
+    oid = str(o.get("id"))
+    if "@" not in em or DB.execute("select 1 from sent where key=?", (f"opay:{oid}",)).fetchone(): return
+    o = enrich_order(dict(o), body)
+    if o.get("payment_method") and not o["_pm_text"]:  # вебхук без довідника — назву способу оплати беремо з API
+        o = sd_order(oid) or o
+    kind = pay_kind(o.get("payment_method"), o["_pm_text"])
+    if not kind:
+        print("pay-mail skip", oid, o.get("payment_method"), o["_pm_text"]); return
+    cod, total = kind == "cod", float(o.get("paymentAmount") or 0)
+    DB.execute("insert into sent values(?,?,?)", (0, f"opay:{oid}", time.time()))
+    DB.execute("insert or ignore into maillog(k,kind,email,sent) values(?,?,?,?)", (f"b{oid}", f"pay_{kind}", em, time.time())); DB.commit()
+    html = payment_html(cod, oid, total, req, (c0.get("fName") or "").strip(), o["_rows"], f"b{oid}")
+    threading.Thread(target=send_email, args=(em, payment_subject(cod, oid, total), html), daemon=True).start()
 
 def liqpay_sign(data):
     p = os.environ.get("LIQPAY_PRIVATE_KEY", "")
@@ -2305,6 +2352,8 @@ class Hook(BaseHTTPRequestHandler):
         prev_status = (DB.execute("select status from orders where order_id=?", (str(o.get("id")),)).fetchone() or [None])[0]
         _ph, _items = save_order(o, product_names(body))
         abuse_check(o)
+        try: pay_mail(o, body)  # реквізити для оплати — одразу після оформлення
+        except Exception as e: print("pay-mail", e)
         # памятка на email КОЛИ замовлення поїхало (statusId 4 = Відправлено), один раз, під категорію товару
         try:
             if os.environ.get("MEMO_LIVE") == "1" and int(o.get("statusId") or 0) == 4 and prev_status != 4 and STORES.get(int(o.get("sajt") or 0)) == "Mamulya.lviv":
@@ -2458,7 +2507,7 @@ class Hook(BaseHTTPRequestHandler):
         if u.path == "/mailstats" and authed:  # статистика листів: відкриття + перехід у бот
             rows = DB.execute("select kind, count(*), sum(case when opened>0 then 1 else 0 end), "
                               "sum(case when entered>0 then 1 else 0 end), sum(newuser) from maillog group by kind order by kind").fetchall()
-            out = "📧 Статистика листів\n(лист «memo» = памятка «в дорозі», «delivered» = «забрали»)\n\n"
+            out = "📧 Статистика листів\n(лист «memo» = памятка «в дорозі», «delivered» = «забрали», «pay_iban» / «pay_cod» = реквізити для оплати)\n\n"
             for kind, n, op, ent, nu in rows:
                 op, ent, nu = op or 0, ent or 0, nu or 0
                 out += (f"{kind}: надіслано {n}\n"
@@ -2845,6 +2894,16 @@ class Hook(BaseHTTPRequestHandler):
             ok = send_email(to, DELIVERED_SUBJECT, delivered_html("Оля", total, cur, nxt, f"https://t.me/{os.environ.get('BOT_NAME','mamulyalvivbot')}?start=delivered", has_gift))
             self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers()
             self.wfile.write(f"sent={ok} to={to} total={total:.0f} level={cur[2] if cur else 'нема'}\n{('' if ok else ('ключ не заданий' if not os.environ.get('RESEND_API_KEY') else LAST_MAIL_ERR))}".encode()); return
+        if u.path == "/testpay" and authed:  # тест листа з реквізитами: /testpay?key=..&to=email&pay=iban|cod&total=2497.05
+            to = qs.get("to", [""])[0].strip(); cod = qs.get("pay", ["iban"])[0] == "cod"
+            total = float(qs.get("total", ["1280"])[0] or 0); req = pay_req()
+            ok = bool(req) and send_email(to, "ТЕСТ: " + payment_subject(cod, "00000", total),
+                                          payment_html(cod, "00000", total, req, "Оля", [("Сукня для вагітних", total, 1)]))
+            msg = f"sent={ok} to={to} pay={'cod' if cod else 'iban'} PAY_LIVE={os.environ.get('PAY_LIVE', '0')}\n"
+            if not req: msg += "⚠️ PAY_NAME / PAY_IBAN / PAY_CODE не задані або IBAN з помилкою\n"
+            elif not ok: msg += f"Resend error → {LAST_MAIL_ERR}"
+            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers()
+            self.wfile.write(msg.encode()); return
         if u.path == "/testmemo" and authed:  # тест памятки: /testmemo?key=..&to=email&cat=clothing|furniture|sling|toy|nonreturn
             to = qs.get("to", [""])[0].strip()
             SAMPLE = {"clothing": ["Сукня для вагітних"], "furniture": ["Стілець для годування"],
@@ -3089,7 +3148,8 @@ def posts_page(month=""):
     mail_rows = ""
     for kind, cnt, op, cl, ent, nu in q("select kind, count(*), sum(case when opened>0 then 1 else 0 end), sum(case when clicked>0 then 1 else 0 end), sum(case when entered>0 then 1 else 0 end), sum(newuser) from maillog group by kind order by kind"):
         op, cl, ent, nu = op or 0, cl or 0, ent or 0, nu or 0
-        label = {"memo": "📦 Памятка «в дорозі»", "delivered": "🎉 «Забрали» + лояльність"}.get(kind, kind)
+        label = {"memo": "📦 Памятка «в дорозі»", "delivered": "🎉 «Забрали» + лояльність",
+                 "pay_iban": "💳 Реквізити (вся сума)", "pay_cod": "💳 Передплата 200 грн"}.get(kind, kind)
         mail_rows += f"<tr><td>{label}</td><td class=n>{cnt}</td><td class=n>{op} ({op/cnt*100:.0f}%)</td><td class=n>{cl} ({cl/cnt*100:.0f}%)</td><td class=n>{ent} ({ent/cnt*100:.0f}%)</td><td class=n><b>{nu}</b></td></tr>"
     AT = attrib_orders()  # last-click атрибуція
     pm = {}  # pid -> (deliv, clk, orders, rev) — метрики кожної розсилки за період
