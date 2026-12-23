@@ -7,8 +7,8 @@ sent = []
 bot.send_email = lambda to, subj, html: sent.append((to, subj, html))
 bot.sd_order = lambda oid: None
 META = {"meta": {"fields": {"payment_method": {"options": [
-    {"value": 92, "text": "Накладним платежем"}, {"value": 13, "text": "Оплата по реквізитах банку"},
-    {"value": 185, "text": "Оплата Частинами (Приватбанк)"}]}}}}
+    {"value": 92, "text": "Накладним платежем"}, {"value": 13, "text": "Рахунок ФОП"},
+    {"value": 185, "text": "Оплата по реквізитах банку"}, {"value": 144, "text": "Оплата Частинами (Приватбанк) до 6 платежів"}]}}}}
 
 def hook(oid, pm, **kw):
     o = {"id": oid, "statusId": 1, "sajt": 94, "payment_method": pm, "paymentAmount": 2497.05,
@@ -18,17 +18,18 @@ def hook(oid, pm, **kw):
     return sent[n:]
 
 # IBAN → вся сума з копійками
-(to, subj, html), = hook(1, 13)
+(to, subj, html), = hook(1, 185)
 assert "2 497,05 грн" in subj and "Реквізити" in subj and "UA213223130000026007233566001" in html
 assert "Сукня &lt;M&gt;" in html and "%ESD%" not in html
 # повторний вебхук того самого замовлення → нічого
-assert hook(1, 13) == []
+assert hook(1, 185) == []
+assert len(hook(13, 13)) == 1
 # наложка й порожній спосіб → передплата 200, решта при отриманні
 for oid, pm in ((2, 92), (3, None)):
     (to, subj, html), = hook(oid, pm)
     assert "Передплата 200 грн" in subj and "2 297,05 грн" in html
 # не шлемо: частинами, інший магазин, не новий статус, старе, вже оплачене, без пошти, невідомий спосіб
-assert hook(4, 185) == [] and hook(5, 13, sajt=22) == [] and hook(6, 13, statusId=3) == []
+assert hook(4, 144) == [] and hook(5, 13, sajt=22) == [] and hook(6, 13, statusId=3) == []
 assert hook(7, 13, orderTime="2026-01-01 10:00:00") == [] and hook(8, 13, payedAmount=2497.05) == []
 assert hook(9, 13, contacts=[{"fName": "Оля"}]) == [] and hook(10, 777) == []
 # вимкнено або IBAN з опискою → нічого

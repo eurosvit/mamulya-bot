@@ -387,7 +387,7 @@ def payment_html(cod, oid, total, req, name=None, rows=None, okey=None):
     <a href="https://mamulya.lviv.ua/?{utm}&utm_content=header"><img src="{ASSET}/logo-mamulya-lviv.png" width="210" alt="Mamulya.lviv" style="width:210px;max-width:66%;height:auto;" /></a>
   </td></tr>
   <tr><td style="padding:6px 22px 4px;text-align:center;">
-    <img src="{ASSET}/div-deposit.gif" width="300" alt="" style="width:300px;max-width:82%;height:auto;"/>
+    <img src="{_TRACK}/b/pay-hero.gif" width="400" alt="" style="width:400px;max-width:92%;height:auto;"/>
   </td></tr>
   <tr><td style="padding:8px 22px 6px;text-align:center;">
     <h1 style="margin:0 0 8px;font-size:23px;color:#3a2f34;font-weight:700;">{hello}</h1>
