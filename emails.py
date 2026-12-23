@@ -369,7 +369,7 @@ def payment_html(cod, oid, total, req, name=None, rows=None, okey=None):
         pre = f"До сплати {_money(now)}. Реквізити всередині листа."
         note = "Це повна вартість товарів у замовленні."
         after = ["Щойно отримаємо оплату, почнемо готувати замовлення."]
-    after.insert(0, "Надішліть нам квитанцію у Viber чи Telegram або просто у відповідь на цей лист.")
+    after.insert(0, "Надішліть нам квитанцію у Viber чи Telegram.")
     after.append("Якщо товару не виявиться в наявності, повернемо всю сплачену суму протягом 3 робочих днів.")
     goods = [f"{_esc(n)}{f' × {q:g}' if q != 1 else ''}" + (f' — <span style="white-space:nowrap">{_money(p * q)}</span>' if p else "")
              for n, p, q in (rows or [])]
